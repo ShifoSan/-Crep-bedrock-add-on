@@ -10,7 +10,7 @@
 
 | Gate | Command | Exit | Status | Notes |
 | --- | --- | --- | --- | --- |
-| **1. JSON Schema & Manifest Audit** | `npm run validate:schemas` | `0` | **PASS** | `16/16` pack JSON files pass against `@minecraft/bedrock-schemas@1.26.70` (with 14 documented in-memory shims for upstream schema codegen bugs); `12/12` cross-file manifest/entity audits pass. |
+| **1. JSON Schema & Manifest Audit** | `npm run validate:schemas` | `0` | **PASS** | `16/16` pack JSON files pass against `@minecraft/bedrock-schemas@1.26.70` (with 15 documented in-memory shims for upstream schema bugs/laxity); `13/13` cross-file manifest/entity audits pass. |
 | **2. Script Type-Check & Lint** | `npm run typecheck` / `npm run lint` | `0` / `0` | **PASS** | `tsc --noEmit` (`typescript@5.9.3`, `checkJs: true`, `strict: true`): **0 errors**. `eslint` (`eslint@9.39.5`, `eslint-plugin-minecraft-linting@2.0.13`): **0 errors, 0 warnings**. |
 | **3. Core Unit Tests** | `npm test` | `0` | **PASS** | `17/17` pass, `0` fail (`node:test` with inline `@minecraft/server` mock hook): row-strip ellipsoid bounds & `+4` upper cap, unbreakable/fluid exclusions, sequential FIFO queue + error recovery, single-owner cutscene tracker/timeout/respawn/disconnect idempotency, blast damage falloff/knockback/immunity. |
 | **4.1 Creator Tools Validation** | `npm run validate:mct` | `4` | **PASS (with intentional/Marketplace-only suite errors)** | Picked up both packs cleanly; `MINENGINEVER`, `PACKSIZE`, `TEXTURE` pass; **0 warnings**. The 14 `addon`-suite error items (`errors: 17` incl. 3 `testFail` summaries) are: 1 intentional `minecraft:creeper` override (`STRICT100`) and 13 Marketplace Cooperative Add-On naming/folder rules (`CADDONIREQ`/`CADDONREQ`, e.g., `crep_blast.json` loose in `fogs/`, `textures/entity/` folder name, `pack_scope: "world"`, RP→BP dep). Not required for side-loaded `.mcaddon`. |
@@ -26,6 +26,7 @@ Verified directly against actual vanilla `.tga` textures in `Mojang/bedrock-samp
 - `bp/entities/entity_minecraft_behavior_tempt.schema.json`: `items.anyOf` missing `string[]` (vanilla `cow`/`chicken`/`frog` use string arrays)
 - `bp/entities/entity_minecraft_explode.schema.json`: `fuse_length` typed `integer` (vanilla `creeper.json` uses `1.5`)
 - `bp/entities/entity_minecraft_navigation_walk.schema.json`: `using_door_annotation` typed `string` (vanilla uses `true`)
+- `bp/entities/entity_minecraft_timer.schema.json`: tightened `time` to required `{ min, max }` object (retail Bedrock `1.26.70` rejects scalar/array `timer.time` with `expected an object`)
 - `rp/models/description.schema.json`: `visible_bounds_offset` typed `string[]` (numbers required)
 - `rp/models/{down,east,north,south,up,west}.schema.json`: `uv`/`uv_size` typed `string[]`
 - `rp/models/index.schema.json`: bone/cube vector arrays typed `string[]`
@@ -44,6 +45,12 @@ Verified directly against actual vanilla `.tga` textures in `Mojang/bedrock-samp
 - **`resource_packs/crep_rp/entity/baby_creeper.entity.json`:** Removed `"min_engine_version": "1.8.0"` (inherits `[1, 26, 70]` like `nuke_cloud.entity.json`), switched `materials.default` to vanilla `"creeper"`, pointed `geometry.default` to `"geometry.crep.baby_creeper"`, added `scripts.initialize` for `leg_rot`/`is_priming`/`prime_pulse`/`flash`, and matched vanilla `Math.Round` casing.
 - **`scripts-dev/validate-schemas.mjs`:** Added 2 cross-file audits covering base `minecraft:movement` and self-contained RP geometry/material/initialization.
 
+### Bugfix Patch — Bedrock `1.26.70` Content Log Parse Error (`minecraft:timer.time`)
+- **Root cause confirmed in Android Content Log screenshot:** `crep:baby_creeper` failed to load from JSON with `-> component_groups -> crep:priming -> minecraft:timer -> time: expected an object`, leaving the entity unregistered so creeper breeding could not spawn it.
+- **`behavior_packs/crep_bp/entities/baby_creeper.json`:** Changed `component_groups["crep:priming"]["minecraft:timer"].time` from `1.5` to `{ "min": 1.5, "max": 1.5 }` (matches `Mojang/bedrock-samples` `main` `piglin.json` at `format_version: "1.26.70"`).
+- **`scripts-dev/validate-schemas.mjs`:** Tightened `entity_minecraft_timer.schema.json` in memory to require `{ min, max }` objects (preventing regression) and added a cross-file audit checking `minecraft:timer.time` and `look_time` across all BP entity files.
+- **`creeper.json` double-check:** Verified all fields (`attack.damage: 3` scalar allowed per 26.70 changelog, `look_time: { min: 1, max: 2 }`, `breedable`, `offspring`, `tempt`, `interact`, `explode.fuse_length: 1.5`, `pushable_by_block`/`pushable_by_entity`, `damage_sensor`); zero errors in Content Log.
+
 ### Intentional Non-Blocking `mct` Warnings / Recommendations (Supplemental Suites)
 - `main` suite: 5 `PRJINT` flags for dev-only root files (`.gitignore`, `scripts-dev/`, `tests/`), 2 `JSONF` warnings on `using_door_annotation` (bool matching retail vanilla `v1.26.70.3`), 1 `STRICT` warning on intentional `minecraft:creeper` override, and 3 `FORMATVER` minor-version recommendations (`1.10.0` / `1.16.100`, matching retail vanilla `creeper.entity.json` and fog schemas). (`UNLINK` recommendation for `geometry.creeper.v1.8` is now resolved.)
 - EULA guardrail: **no Minecraft EULA was accepted** and **no Bedrock Dedicated Server was launched**.
@@ -52,7 +59,7 @@ Verified directly against actual vanilla `.tga` textures in `Mojang/bedrock-samp
 
 ## Key Output Artifacts
 
-- **Packaged Add-On:** `out/dist/-Crep-bedrock-add-on.mcaddon` (`86,357` bytes, `48` entries)
+- **Packaged Add-On:** `out/dist/-Crep-bedrock-add-on.mcaddon` (`86,365` bytes, `48` entries)
 - **Model Previews:**
   - `out/baby_creeper_preview.png` (textured three-quarter; `geometry.crep.baby_creeper` + `baby_creeper.png`)
   - `out/nuke_cloud_preview.png` (textured three-quarter; matte dust skirt + smoke crown)
