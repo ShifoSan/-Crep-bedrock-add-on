@@ -212,7 +212,9 @@
       "minecraft:offspring": {
         "offspring_pairs": {
           "minecraft:creeper": "crep:baby_creeper"
-        }
+        },
+        "blend_attributes": false,
+        "inherit_tamed": false
       },
       "minecraft:on_target_escape": {
         "event": "minecraft:stop_exploding",

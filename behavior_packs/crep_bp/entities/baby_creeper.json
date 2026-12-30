@@ -148,6 +148,9 @@
       "minecraft:loot": {
         "table": "loot_tables/entities/creeper.json"
       },
+      "minecraft:movement": {
+        "value": 0.25
+      },
       "minecraft:movement.basic": {},
       "minecraft:nameable": {},
       "minecraft:navigation.walk": {
