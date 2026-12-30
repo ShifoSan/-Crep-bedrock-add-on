@@ -1,0 +1,602 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import Ajv from "ajv";
+import addFormats from "ajv-formats";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, "..");
+const SCHEMAS_ROOT = path.join(
+  REPO_ROOT,
+  "node_modules",
+  "@minecraft",
+  "bedrock-schemas",
+  "schemas",
+);
+const SCHEMA_URI_BASE = "https://bedrock-schemas.local/";
+
+const SCHEMA_DIRS = [
+  "common",
+  "bp/entities",
+  "bp/animations",
+  "rp/entity",
+  "rp/models",
+  "rp/render_controllers",
+  "rp/particles",
+  "rp/fogs",
+  "rp/texts",
+];
+
+const BP_DIR = path.join(REPO_ROOT, "behavior_packs", "crep_bp");
+const RP_DIR = path.join(REPO_ROOT, "resource_packs", "crep_rp");
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const VERSION_TUPLE_SCHEMA = {
+  type: "array",
+  items: { type: "integer", minimum: 0 },
+  minItems: 3,
+  maxItems: 3,
+};
+
+/**
+ * Local draft-07 schema for Bedrock retail format_version 2 manifests.
+ * Note: @minecraft/bedrock-schemas@1.26.70 ships a stub bp/manifest schema
+ * and a v3-style rp/manifest schema expecting string versions rather than
+ * [major, minor, patch] integer tuples required by format_version 2.
+ */
+const MANIFEST_V2_SCHEMA = {
+  $schema: "http://json-schema.org/draft-07/schema#",
+  $id: `${SCHEMA_URI_BASE}local/manifest_v2.schema.json`,
+  type: "object",
+  required: ["format_version", "header", "modules"],
+  properties: {
+    format_version: { const: 2 },
+    header: {
+      type: "object",
+      required: ["name", "description", "uuid", "version", "min_engine_version"],
+      properties: {
+        name: { type: "string", minLength: 1 },
+        description: { type: "string" },
+        uuid: { type: "string", pattern: UUID_REGEX.source },
+        version: VERSION_TUPLE_SCHEMA,
+        min_engine_version: VERSION_TUPLE_SCHEMA,
+      },
+    },
+    modules: {
+      type: "array",
+      minItems: 1,
+      items: {
+        type: "object",
+        required: ["type", "uuid", "version"],
+        properties: {
+          type: {
+            type: "string",
+            enum: ["data", "resources", "script", "client_data", "world_template"],
+          },
+          description: { type: "string" },
+          uuid: { type: "string", pattern: UUID_REGEX.source },
+          version: VERSION_TUPLE_SCHEMA,
+          language: { type: "string" },
+          entry: { type: "string" },
+        },
+        if: { properties: { type: { const: "script" } } },
+        then: { required: ["language", "entry"] },
+      },
+    },
+    dependencies: {
+      type: "array",
+      items: {
+        type: "object",
+        required: ["version"],
+        oneOf: [
+          {
+            required: ["uuid"],
+            properties: {
+              uuid: { type: "string", pattern: UUID_REGEX.source },
+              version: VERSION_TUPLE_SCHEMA,
+            },
+          },
+          {
+            required: ["module_name"],
+            properties: {
+              module_name: { type: "string", minLength: 1 },
+              version: { type: "string", minLength: 1 },
+            },
+          },
+        ],
+      },
+    },
+    metadata: { type: "object" },
+    capabilities: { type: "array", items: { type: "string" } },
+  },
+};
+
+function toPosix(p) {
+  return p.split(path.sep).join("/");
+}
+
+function readJson(filePath) {
+  return JSON.parse(fs.readFileSync(filePath, "utf8"));
+}
+
+function walkJsonFiles(dir) {
+  const results = [];
+  if (!fs.existsSync(dir)) return results;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...walkJsonFiles(full));
+    } else if (entry.isFile() && entry.name.endsWith(".json")) {
+      results.push(full);
+    }
+  }
+  return results.sort();
+}
+
+/**
+ * Loads Mojang draft-07 schemas directly via fs (package exports hide ./schemas/*).
+ * Rewrites each schema's $id to a deterministic URI so relative $ref links resolve cleanly.
+ */
+function createAjvValidator() {
+  if (!fs.existsSync(SCHEMAS_ROOT)) {
+    throw new Error(
+      `Missing ${SCHEMAS_ROOT}. Run npm install at the repository root first.`,
+    );
+  }
+
+  const ajv = new Ajv({ strict: false, allErrors: true });
+  addFormats(ajv);
+
+  const appliedShims = [];
+
+  // Shim for 27 dangling ../../common/expression.schema.json refs in @minecraft/bedrock-schemas@1.26.70.
+  ajv.addSchema({
+    $schema: "http://json-schema.org/draft-07/schema#",
+    $id: `${SCHEMA_URI_BASE}common/expression.schema.json`,
+    type: ["string", "number", "integer", "boolean", "object"],
+  });
+  appliedShims.push(
+    "common/expression.schema.json (missing file referenced by 27 upstream $ref links)",
+  );
+
+  ajv.addSchema(MANIFEST_V2_SCHEMA);
+
+  const patchUpstreamSchema = (relKey, schema) => {
+    if (relKey === "bp/entities/entity_minecraft_navigation_walk.schema.json") {
+      // Upstream mistakenly types using_door_annotation as "string" despite sample "blaze: true".
+      schema.properties.using_door_annotation.type = "boolean";
+      appliedShims.push(`${relKey}: using_door_annotation string -> boolean`);
+    } else if (relKey === "bp/entities/entity_minecraft_explode.schema.json") {
+      // Upstream mistakenly types fuse_length as integer despite vanilla creeper using 1.5.
+      schema.properties.fuse_length.oneOf = [
+        { type: "number" },
+        { type: "array", items: { type: "number" }, minItems: 2, maxItems: 2 },
+        {
+          type: "object",
+          properties: {
+            min: { type: "number" },
+            max: { type: "number" },
+          },
+        },
+      ];
+      appliedShims.push(`${relKey}: fuse_length integer -> number`);
+    } else if (relKey === "rp/fogs/fog_settings.schema.json") {
+      // Upstream mistakenly types description.identifier as "boolean" despite sample "'custom:my_fog'".
+      schema.properties.description.properties.identifier.type = "string";
+      appliedShims.push(`${relKey}: description.identifier boolean -> string`);
+    } else if (relKey === "rp/texts/languages.schema.json") {
+      // Upstream describes languages.json as an array of locale codes but generated object { "0": ... }.
+      schema.type = "array";
+      schema.items = { type: "string", minLength: 2 };
+      schema.minItems = 1;
+      delete schema.properties;
+      appliedShims.push(`${relKey}: object -> string[]`);
+    } else if (relKey === "rp/models/description.schema.json") {
+      schema.properties.visible_bounds_offset.items = { type: "number" };
+      schema.properties.visible_bounds_offset.minItems = 3;
+      schema.properties.visible_bounds_offset.maxItems = 3;
+      appliedShims.push(`${relKey}: visible_bounds_offset string[] -> number[3]`);
+    } else if (relKey === "rp/models/index.schema.json") {
+      const geoItem =
+        schema.properties["minecraft:geometry"].anyOf[0].items.properties;
+      const bone = geoItem.bones.anyOf[0].items.properties;
+      const cube = bone.cubes.anyOf[0].items.properties;
+      for (const field of [bone.pivot, bone.rotation, cube.origin, cube.size, cube.pivot, cube.rotation]) {
+        if (field?.items) {
+          field.items = { type: "number" };
+          field.minItems = 3;
+          field.maxItems = 3;
+        }
+      }
+      if (cube.uv?.anyOf?.[1]?.items) {
+        cube.uv.anyOf[1].items = { type: "number" };
+        cube.uv.anyOf[1].minItems = 2;
+        cube.uv.anyOf[1].maxItems = 2;
+      }
+      appliedShims.push(`${relKey}: bone/cube vector arrays string[] -> number[]`);
+    } else if (
+      /^rp\/models\/(north|south|east|west|up|down)\.schema\.json$/.test(relKey)
+    ) {
+      for (const key of ["uv", "uv_size"]) {
+        if (schema.properties?.[key]?.items) {
+          schema.properties[key].items = { type: "number" };
+          schema.properties[key].minItems = 2;
+          schema.properties[key].maxItems = 2;
+        }
+      }
+      appliedShims.push(`${relKey}: uv/uv_size string[] -> number[2]`);
+    }
+  };
+
+  let loadedCount = 0;
+  for (const relDir of SCHEMA_DIRS) {
+    const absDir = path.join(SCHEMAS_ROOT, relDir);
+    if (!fs.existsSync(absDir)) continue;
+    for (const file of fs.readdirSync(absDir).sort()) {
+      if (!file.endsWith(".schema.json")) continue;
+      const absPath = path.join(absDir, file);
+      const schema = readJson(absPath);
+      const relKey = `${relDir}/${file}`;
+      patchUpstreamSchema(relKey, schema);
+      const uri = `${SCHEMA_URI_BASE}${relKey}`;
+      schema.$id = uri;
+      ajv.addSchema(schema, uri);
+      loadedCount += 1;
+    }
+  }
+
+  return { ajv, loadedCount, appliedShims };
+}
+
+/**
+ * Maps a repository-relative JSON path to its schema URI.
+ */
+function resolveSchemaForFile(relPath) {
+  if (
+    relPath === "behavior_packs/crep_bp/manifest.json" ||
+    relPath === "resource_packs/crep_rp/manifest.json"
+  ) {
+    return {
+      uri: `${SCHEMA_URI_BASE}local/manifest_v2.schema.json`,
+      label: "manifest_v2 (local retail v2 schema)",
+    };
+  }
+  if (/^behavior_packs\/crep_bp\/entities\/[^/]+\.json$/.test(relPath)) {
+    return {
+      uri: `${SCHEMA_URI_BASE}bp/entities/index.schema.json`,
+      label: "bp/entities/index.schema.json",
+    };
+  }
+  if (/^behavior_packs\/crep_bp\/animations\/[^/]+\.json$/.test(relPath)) {
+    return {
+      uri: `${SCHEMA_URI_BASE}bp/animations/index.schema.json`,
+      label: "bp/animations/index.schema.json",
+    };
+  }
+  if (/^resource_packs\/crep_rp\/entity\/[^/]+\.json$/.test(relPath)) {
+    return {
+      uri: `${SCHEMA_URI_BASE}rp/entity/index.schema.json`,
+      label: "rp/entity/index.schema.json",
+    };
+  }
+  if (/^resource_packs\/crep_rp\/models\/entity\/[^/]+\.geo\.json$/.test(relPath)) {
+    return {
+      uri: `${SCHEMA_URI_BASE}rp/models/index.schema.json`,
+      label: "rp/models/index.schema.json",
+    };
+  }
+  if (/^resource_packs\/crep_rp\/animations\/[^/]+\.animation\.json$/.test(relPath)) {
+    return {
+      uri: `${SCHEMA_URI_BASE}bp/animations/index.schema.json`,
+      label: "bp/animations/index.schema.json",
+    };
+  }
+  if (/^resource_packs\/crep_rp\/render_controllers\/[^/]+\.json$/.test(relPath)) {
+    return {
+      uri: `${SCHEMA_URI_BASE}rp/render_controllers/index.schema.json`,
+      label: "rp/render_controllers/index.schema.json",
+    };
+  }
+  if (/^resource_packs\/crep_rp\/particles\/[^/]+\.particle\.json$/.test(relPath)) {
+    return {
+      uri: `${SCHEMA_URI_BASE}rp/particles/index.schema.json`,
+      label: "rp/particles/index.schema.json",
+    };
+  }
+  if (/^resource_packs\/crep_rp\/fogs\/[^/]+\.json$/.test(relPath)) {
+    return {
+      uri: `${SCHEMA_URI_BASE}rp/fogs/index.schema.json`,
+      label: "rp/fogs/index.schema.json",
+    };
+  }
+  if (relPath === "resource_packs/crep_rp/texts/languages.json") {
+    return {
+      uri: `${SCHEMA_URI_BASE}rp/texts/languages.schema.json`,
+      label: "rp/texts/languages.schema.json",
+    };
+  }
+  return null;
+}
+
+function formatAjvErrors(errors) {
+  if (!errors || errors.length === 0) return "Unknown schema error";
+  return errors
+    .map((err) => {
+      const loc = err.instancePath || "/";
+      return `    - ${loc}: ${err.message} (${JSON.stringify(err.params)})`;
+    })
+    .join("\n");
+}
+
+function sameVersion(actual, expected) {
+  return (
+    Array.isArray(actual) &&
+    actual.length === expected.length &&
+    actual.every((v, i) => v === expected[i])
+  );
+}
+
+function hasBreedItem(breedItems, itemName) {
+  if (!Array.isArray(breedItems)) return false;
+  return breedItems.some((entry) => {
+    if (typeof entry === "string") {
+      return entry === itemName || entry === `minecraft:${itemName}`;
+    }
+    if (entry && typeof entry === "object" && typeof entry.item === "string") {
+      return entry.item === itemName || entry.item === `minecraft:${itemName}`;
+    }
+    return false;
+  });
+}
+
+function runCrossFileAudits() {
+  const results = [];
+  const check = (name, ok, detail) => {
+    results.push({ name, ok, detail });
+  };
+
+  const bpManifestPath = path.join(BP_DIR, "manifest.json");
+  const rpManifestPath = path.join(RP_DIR, "manifest.json");
+  const babyPath = path.join(BP_DIR, "entities", "baby_creeper.json");
+  const creeperPath = path.join(BP_DIR, "entities", "creeper.json");
+
+  for (const [label, filePath] of [
+    ["BP manifest exists", bpManifestPath],
+    ["RP manifest exists", rpManifestPath],
+    ["baby_creeper.json exists", babyPath],
+    ["creeper.json exists", creeperPath],
+  ]) {
+    if (!fs.existsSync(filePath)) {
+      check(label, false, `Missing ${toPosix(path.relative(REPO_ROOT, filePath))}`);
+    }
+  }
+  if (results.some((r) => !r.ok)) return results;
+
+  const bpManifest = readJson(bpManifestPath);
+  const rpManifest = readJson(rpManifestPath);
+  const baby = readJson(babyPath);
+  const creeper = readJson(creeperPath);
+
+  const bpDataMod = bpManifest.modules?.find((m) => m.type === "data");
+  const bpScriptMod = bpManifest.modules?.find((m) => m.type === "script");
+  const rpResMod = rpManifest.modules?.find((m) => m.type === "resources");
+
+  const uuidEntries = [
+    ["BP header", bpManifest.header?.uuid],
+    ["BP data module", bpDataMod?.uuid],
+    ["BP script module", bpScriptMod?.uuid],
+    ["RP header", rpManifest.header?.uuid],
+    ["RP resources module", rpResMod?.uuid],
+  ];
+  const invalidUuids = uuidEntries.filter(
+    ([, value]) => typeof value !== "string" || !UUID_REGEX.test(value),
+  );
+  const normalizedUuids = uuidEntries.map(([, value]) =>
+    typeof value === "string" ? value.toLowerCase() : String(value),
+  );
+  const uniqueCount = new Set(normalizedUuids).size;
+  check(
+    "Distinct valid UUIDs across all 5 manifest slots",
+    invalidUuids.length === 0 && uniqueCount === uuidEntries.length,
+    invalidUuids.length > 0
+      ? `Invalid UUIDs: ${invalidUuids.map(([k, v]) => `${k}=${v}`).join(", ")}`
+      : `Expected 5 distinct UUIDs, found ${uniqueCount}: ${uuidEntries
+          .map(([k, v]) => `${k}=${v}`)
+          .join(", ")}`,
+  );
+
+  const rpDep = bpManifest.dependencies?.find(
+    (d) =>
+      typeof d.uuid === "string" &&
+      d.uuid.toLowerCase() === rpManifest.header?.uuid?.toLowerCase(),
+  );
+  check(
+    "BP depends on RP header UUID [1, 0, 0]",
+    Boolean(rpDep && sameVersion(rpDep.version, [1, 0, 0])),
+    rpDep
+      ? `Found RP dep version=${JSON.stringify(rpDep.version)}`
+      : `Missing dependency on RP header UUID ${rpManifest.header?.uuid}`,
+  );
+
+  const serverDep = bpManifest.dependencies?.find(
+    (d) => d.module_name === "@minecraft/server",
+  );
+  check(
+    'BP depends on @minecraft/server "2.12.0"',
+    Boolean(serverDep && serverDep.version === "2.12.0"),
+    serverDep
+      ? `Found @minecraft/server version=${JSON.stringify(serverDep.version)}`
+      : "Missing @minecraft/server dependency",
+  );
+
+  check(
+    "Both manifests use format_version 2 and min_engine_version [1, 26, 70]",
+    bpManifest.format_version === 2 &&
+      rpManifest.format_version === 2 &&
+      sameVersion(bpManifest.header?.min_engine_version, [1, 26, 70]) &&
+      sameVersion(rpManifest.header?.min_engine_version, [1, 26, 70]),
+    `BP=(fv=${bpManifest.format_version}, mev=${JSON.stringify(
+      bpManifest.header?.min_engine_version,
+    )}), RP=(fv=${rpManifest.format_version}, mev=${JSON.stringify(
+      rpManifest.header?.min_engine_version,
+    )})`,
+  );
+
+  const scriptEntryPath = bpScriptMod?.entry
+    ? path.join(BP_DIR, bpScriptMod.entry)
+    : null;
+  check(
+    "BP script module points to existing scripts/main.js",
+    Boolean(
+      bpScriptMod &&
+        bpScriptMod.language === "javascript" &&
+        bpScriptMod.entry === "scripts/main.js" &&
+        scriptEntryPath &&
+        fs.existsSync(scriptEntryPath),
+    ),
+    `language=${JSON.stringify(bpScriptMod?.language)}, entry=${JSON.stringify(
+      bpScriptMod?.entry,
+    )}`,
+  );
+
+  const babyEntity = baby["minecraft:entity"] ?? {};
+  const babyForbidden = [];
+  const checkContainer = (label, obj) => {
+    if (!obj || typeof obj !== "object") return;
+    if ("minecraft:explode" in obj) {
+      babyForbidden.push(`${label}.minecraft:explode`);
+    }
+    if ("minecraft:behavior.swell" in obj) {
+      babyForbidden.push(`${label}.minecraft:behavior.swell`);
+    }
+  };
+  checkContainer("components", babyEntity.components);
+  for (const [groupName, groupBody] of Object.entries(
+    babyEntity.component_groups ?? {},
+  )) {
+    checkContainer(`component_groups.${groupName}`, groupBody);
+  }
+  check(
+    "baby_creeper.json has NO minecraft:explode and NO minecraft:behavior.swell",
+    babyForbidden.length === 0,
+    `Forbidden components found: ${babyForbidden.join(", ")}`,
+  );
+
+  const creeperComponents = creeper["minecraft:entity"]?.components ?? {};
+  const breedable = creeperComponents["minecraft:breedable"];
+  const offspring = creeperComponents["minecraft:offspring"];
+  check(
+    "creeper.json has minecraft:breedable (require_tame: false, gunpowder)",
+    Boolean(
+      breedable &&
+        breedable.require_tame === false &&
+        hasBreedItem(breedable.breed_items, "gunpowder"),
+    ),
+    `Found breedable=${JSON.stringify(breedable)}`,
+  );
+  check(
+    'creeper.json has minecraft:offspring (offspring_pairs["minecraft:creeper"] === "crep:baby_creeper")',
+    Boolean(
+      offspring &&
+        offspring.offspring_pairs?.["minecraft:creeper"] === "crep:baby_creeper",
+    ),
+    `Found offspring=${JSON.stringify(offspring)}`,
+  );
+
+  return results;
+}
+
+function main() {
+  const { ajv, loadedCount, appliedShims } = createAjvValidator();
+  console.log(
+    `Loaded ${loadedCount} schemas from @minecraft/bedrock-schemas/schemas/.`,
+  );
+  console.log(
+    "Note: BP/RP manifest.json validated against local retail format_version 2 schema (upstream package ships stub/v3 string-version manifest schemas).",
+  );
+  console.log(
+    `Upstream @minecraft/bedrock-schemas@1.26.70 in-memory shims (${appliedShims.length}):`,
+  );
+  for (const shim of appliedShims) {
+    console.log(`  * ${shim}`);
+  }
+  console.log("");
+
+  const jsonFiles = [...walkJsonFiles(BP_DIR), ...walkJsonFiles(RP_DIR)];
+  if (jsonFiles.length === 0) {
+    console.error("FAIL: No JSON files found in behavior_packs/crep_bp or resource_packs/crep_rp.");
+    process.exit(1);
+  }
+
+  let failed = 0;
+  let passed = 0;
+  const compiledCache = new Map();
+
+  console.log("=== JSON Schema Validation ===");
+  for (const absPath of jsonFiles) {
+    const relPath = toPosix(path.relative(REPO_ROOT, absPath));
+    const target = resolveSchemaForFile(relPath);
+    if (!target) {
+      console.log(`FAIL  ${relPath} (no schema mapping defined)`);
+      failed += 1;
+      continue;
+    }
+
+    let data;
+    try {
+      data = readJson(absPath);
+    } catch (err) {
+      console.log(`FAIL  ${relPath} (invalid strict JSON: ${err.message})`);
+      failed += 1;
+      continue;
+    }
+
+    let validate = compiledCache.get(target.uri);
+    if (!validate) {
+      validate = ajv.getSchema(target.uri);
+      if (!validate) {
+        console.log(`FAIL  ${relPath} (schema not loaded: ${target.uri})`);
+        failed += 1;
+        continue;
+      }
+      compiledCache.set(target.uri, validate);
+    }
+
+    const ok = validate(data);
+    if (ok) {
+      console.log(`PASS  ${relPath} [${target.label}]`);
+      passed += 1;
+    } else {
+      console.log(`FAIL  ${relPath} [${target.label}]`);
+      console.log(formatAjvErrors(validate.errors));
+      failed += 1;
+    }
+  }
+
+  console.log("\n=== Cross-File Manifest & Entity Audits ===");
+  const audits = runCrossFileAudits();
+  let auditPassed = 0;
+  let auditFailed = 0;
+  for (const audit of audits) {
+    if (audit.ok) {
+      console.log(`PASS  ${audit.name}`);
+      auditPassed += 1;
+    } else {
+      console.log(`FAIL  ${audit.name}`);
+      console.log(`    - ${audit.detail}`);
+      auditFailed += 1;
+    }
+  }
+
+  console.log(
+    `\nSummary: Schemas ${passed} passed / ${failed} failed | Audits ${auditPassed} passed / ${auditFailed} failed`,
+  );
+
+  if (failed > 0 || auditFailed > 0) {
+    process.exit(1);
+  }
+}
+
+main();

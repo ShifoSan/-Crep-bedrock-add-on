@@ -1,0 +1,16 @@
+{
+  "format_version": "1.16.100",
+  "minecraft:fog_settings": {
+    "description": {
+      "identifier": "crep:blast_fog"
+    },
+    "distance": {
+      "air": {
+        "fog_start": 10.0,
+        "fog_end": 85.0,
+        "fog_color": "#FF9B4A",
+        "render_distance_type": "fixed"
+      }
+    }
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "name": "crep-bedrock-add-on",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "assets": "node scripts-dev/generate-assets.mjs",
+    "validate:schemas": "node scripts-dev/validate-schemas.mjs",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint behavior_packs/crep_bp/scripts",
+    "test": "node --test tests/*.test.mjs",
+    "validate:mct": "mct validate addon -i . -o out/mct-validate --json",
+    "render:cloud": "mct render model resource_packs/crep_rp/models/entity/nuke_cloud.geo.json out/nuke_cloud_preview.png -i . --no-gpu --no-vanilla --view three-quarter --no-grid",
+    "export": "mct export addon -i . -o out/dist --format mcaddon"
+  },
+  "devDependencies": {
+    "@minecraft/bedrock-schemas": "1.26.70",
+    "@minecraft/creator-tools": "0.23.1",
+    "@minecraft/server": "2.12.0",
+    "@minecraft/vanilla-data": "1.26.70",
+    "@typescript-eslint/eslint-plugin": "8.79.0",
+    "@typescript-eslint/parser": "8.79.0",
+    "ajv": "8.21.0",
+    "ajv-formats": "3.0.1",
+    "eslint": "9.39.5",
+    "eslint-plugin-minecraft-linting": "2.0.13",
+    "typescript": "5.9.3"
+  }
+}
