@@ -10,12 +10,12 @@
 
 | Gate | Command | Exit | Status | Notes |
 | --- | --- | --- | --- | --- |
-| **1. JSON Schema & Manifest Audit** | `npm run validate:schemas` | `0` | **PASS** | `15/15` pack JSON files pass against `@minecraft/bedrock-schemas@1.26.70` (with 13 documented in-memory shims for upstream schema codegen bugs); `8/8` cross-file manifest/entity audits pass. |
+| **1. JSON Schema & Manifest Audit** | `npm run validate:schemas` | `0` | **PASS** | `15/15` pack JSON files pass against `@minecraft/bedrock-schemas@1.26.70` (with 14 documented in-memory shims for upstream schema codegen bugs); `10/10` cross-file manifest/entity audits pass. |
 | **2. Script Type-Check & Lint** | `npm run typecheck` / `npm run lint` | `0` / `0` | **PASS** | `tsc --noEmit` (`typescript@5.9.3`, `checkJs: true`, `strict: true`): **0 errors**. `eslint` (`eslint@9.39.5`, `eslint-plugin-minecraft-linting@2.0.13`): **0 errors, 0 warnings**. |
 | **3. Core Unit Tests** | `npm test` | `0` | **PASS** | `17/17` pass, `0` fail (`node:test` with inline `@minecraft/server` mock hook): row-strip ellipsoid bounds & `+4` upper cap, unbreakable/fluid exclusions, sequential FIFO queue + error recovery, single-owner cutscene tracker/timeout/respawn/disconnect idempotency, blast damage falloff/knockback/immunity. |
 | **4.1 Creator Tools Validation** | `npm run validate:mct` | `4` | **PASS (with intentional/Marketplace-only suite errors)** | Picked up both packs cleanly; `MINENGINEVER`, `PACKSIZE`, `TEXTURE` pass; **0 warnings**. The 14 `addon`-suite errors are: 1 intentional `minecraft:creeper` override (`STRICT100`) and 13 Marketplace Cooperative Add-On naming/folder rules (`CADDONIREQ`/`CADDONREQ`, e.g., `crep_blast.json` loose in `fogs/`, `textures/entity/` folder name, `pack_scope: "world"`, RP→BP dep). Not required for side-loaded `.mcaddon`. |
 | **4.2 Model Render (`crep:nuke_cloud`)** | `npm run render:cloud` | `0` | **PASS** | `mct render model --no-gpu --no-vanilla` succeeded directly (no fallback renderer needed). Rendered textured three-quarter (`out/nuke_cloud_preview.png`, `1024×1024`, `379,552` bytes), clay three-quarter (`out/nuke_cloud_clay.png`, `56,242` bytes), and 4-view clay sheet (`out/nuke_cloud_all_views.png`, `158,332` bytes). |
-| **4.3 Add-On Packaging** | `npm run export` | `0` | **PASS** | Valid `.mcaddon` ZIP (`testzip()` OK, `85,370` bytes, 47 entries: 12 BP files + 17 RP files + dirs). Exact 1:1 parity with pack folders; **0** forbidden dev/root files bundled. |
+| **4.3 Add-On Packaging** | `npm run export` (`scripts-dev/export-addon.mjs`) | `0` | **PASS** | Valid `.mcaddon` ZIP (`testzip()` OK, 47 entries: 12 BP files + 17 RP files + dirs). Runs `mct export addon` in a temp staging copy and patches around `@minecraft/creator-tools@0.23.1`'s `setModuleVersion` bug so `@minecraft/server` stays semver string `"2.12.0"` in both repo and archive; **0** forbidden dev/root files bundled. |
 
 ### Note on Model Preview Rendering (`.tga` Emissive Alpha Polarity)
 Verified directly against actual vanilla `.tga` textures in `Mojang/bedrock-samples` (`v1.26.70.3`): Bedrock's `entity_emissive` material uses **inverted alpha polarity** (`alpha=3` full emissive on `spider.tga`/`enderman.tga` eyes, `alpha=90` partial emissive on `blaze.tga`, `alpha=255` matte world-lit body). `resource_packs/crep_rp/textures/entity/nuke_cloud.tga` follows that exact polarity (`alpha=3` incandescent core, `alpha=90` orange-red embers, `alpha=255` matte dust skirt & dark smoke crown). Because `mct render model` treats `.tga` alpha as straight transparency rather than Bedrock's emissive shader, `out/nuke_cloud_preview.png` displays only the opaque matte dust skirt and smoke crown, while `out/nuke_cloud_clay.png` and `out/nuke_cloud_all_views.png` show the full 30-cube mushroom silhouette.
@@ -23,6 +23,7 @@ Verified directly against actual vanilla `.tga` textures in `Mojang/bedrock-samp
 ### Upstream `@minecraft/bedrock-schemas@1.26.70` Shims Logged by Gate 1
 (Applied in memory inside `scripts-dev/validate-schemas.mjs` only; `node_modules/` untouched.)
 - Missing `common/expression.schema.json` (27 upstream `$ref` targets)
+- `bp/entities/entity_minecraft_behavior_tempt.schema.json`: `items.anyOf` missing `string[]` (vanilla `cow`/`chicken`/`frog` use string arrays)
 - `bp/entities/entity_minecraft_explode.schema.json`: `fuse_length` typed `integer` (vanilla `creeper.json` uses `1.5`)
 - `bp/entities/entity_minecraft_navigation_walk.schema.json`: `using_door_annotation` typed `string` (vanilla uses `true`)
 - `rp/models/description.schema.json`: `visible_bounds_offset` typed `string[]` (numbers required)
@@ -31,6 +32,10 @@ Verified directly against actual vanilla `.tga` textures in `Mojang/bedrock-samp
 - `rp/fogs/fog_settings.schema.json`: `description.identifier` typed `boolean`
 - `rp/texts/languages.json` schema: typed `object` instead of `string[]`
 - Manifests validated with strict retail `format_version: 2` schema (upstream ships stub / v3 string-version schemas)
+
+### Bugfix Patch — Creeper Gunpowder Feeding & `mct` Manifest Mutation
+- **Critical `mct export` bug caught & fixed:** `@minecraft/creator-tools@0.23.1` (`TaskWorker.mjs` `setModuleVersion`) rewrote `behavior_packs/crep_bp/manifest.json`'s `@minecraft/server` dependency from `"2.12.0"` to `[2, 12, 0]` in place during export. Restored `"2.12.0"` and added `scripts-dev/export-addon.mjs` (staging copy + ZIP manifest restore + string assertion).
+- **`creeper.json` audit & hardening vs retail `v1.26.70.3` `cow.json`/`chicken.json`/`frog.json`/`hoglin.json`:** Kept `format_version: "1.26.70"` and base-component placement; updated `breed_items` to explicit `["minecraft:gunpowder"]`; added `minecraft:behavior.tempt` (`priority: 3`, `speed_multiplier: 1.25`, `items: ["minecraft:gunpowder"]`) as an instant in-game override check; added `experience_reward.on_bred`; normalized numeric filter enums (`subject: 1, operator: 0`) to `"other"`/`"=="`; converted `minecraft:interact.interactions` to an array with `subject: "self"` and `play_sounds: ["ignite"]`.
 
 ### Intentional Non-Blocking `mct` Warnings / Recommendations (Supplemental Suites)
 - `main` suite: 5 `PRJINT` flags for dev-only root files (`.gitignore`, `scripts-dev/`, `tests/`), 2 `JSONF` warnings on `using_door_annotation` (bool matching retail vanilla `v1.26.70.3`), 1 `STRICT` warning on intentional `minecraft:creeper` override, and 3 `FORMATVER` minor-version recommendations (`1.10.0` / `1.16.100`, matching retail vanilla `creeper.entity.json` and fog schemas).

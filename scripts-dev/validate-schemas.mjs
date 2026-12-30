@@ -182,6 +182,13 @@ function createAjvValidator() {
         },
       ];
       appliedShims.push(`${relKey}: fuse_length integer -> number`);
+    } else if (relKey === "bp/entities/entity_minecraft_behavior_tempt.schema.json") {
+      // Upstream omits string[] in items.anyOf despite vanilla samples using ["wheat"], ["slime_ball"], etc.
+      const anyOf = schema.properties?.items?.anyOf;
+      if (Array.isArray(anyOf)) {
+        anyOf.push({ type: "array", items: { type: "string" } });
+      }
+      appliedShims.push(`${relKey}: items.anyOf add string[]`);
     } else if (relKey === "rp/fogs/fog_settings.schema.json") {
       // Upstream mistakenly types description.identifier as "boolean" despite sample "'custom:my_fog'".
       schema.properties.description.properties.identifier.type = "string";
@@ -487,14 +494,40 @@ function runCrossFileAudits() {
   const creeperComponents = creeper["minecraft:entity"]?.components ?? {};
   const breedable = creeperComponents["minecraft:breedable"];
   const offspring = creeperComponents["minecraft:offspring"];
+  const breedGoal = creeperComponents["minecraft:behavior.breed"];
+  const temptGoal = creeperComponents["minecraft:behavior.tempt"];
+  const interact = creeperComponents["minecraft:interact"];
+  const creeperFvParts = String(creeper.format_version ?? "")
+    .split(".")
+    .map((n) => Number.parseInt(n, 10));
+  const creeperFvOk =
+    creeperFvParts.length >= 2 &&
+    (creeperFvParts[0] > 1 ||
+      (creeperFvParts[0] === 1 && creeperFvParts[1] >= 26));
   check(
-    "creeper.json has minecraft:breedable (require_tame: false, gunpowder)",
+    "creeper.json uses format_version >= 1.26.0 with base breed goal",
+    Boolean(creeperFvOk && breedGoal),
+    `format_version=${JSON.stringify(creeper.format_version)}, breedGoal=${JSON.stringify(breedGoal)}`,
+  );
+  check(
+    "creeper.json has minecraft:breedable (require_tame: false, minecraft:gunpowder)",
     Boolean(
       breedable &&
         breedable.require_tame === false &&
-        hasBreedItem(breedable.breed_items, "gunpowder"),
+        Array.isArray(breedable.breed_items) &&
+        breedable.breed_items.includes("minecraft:gunpowder"),
     ),
     `Found breedable=${JSON.stringify(breedable)}`,
+  );
+  check(
+    "creeper.json has minecraft:behavior.tempt for minecraft:gunpowder and array minecraft:interact",
+    Boolean(
+      temptGoal &&
+        Array.isArray(temptGoal.items) &&
+        temptGoal.items.includes("minecraft:gunpowder") &&
+        Array.isArray(interact?.interactions),
+    ),
+    `Found tempt=${JSON.stringify(temptGoal)}, interactionsIsArray=${Array.isArray(interact?.interactions)}`,
   );
   check(
     'creeper.json has minecraft:offspring (offspring_pairs["minecraft:creeper"] === "crep:baby_creeper")',
