@@ -24,6 +24,7 @@ const SCHEMA_DIRS = [
   "rp/render_controllers",
   "rp/particles",
   "rp/fogs",
+  "rp/sounds",
   "rp/texts",
 ];
 
@@ -121,18 +122,22 @@ function readJson(filePath) {
   return JSON.parse(fs.readFileSync(filePath, "utf8"));
 }
 
-function walkJsonFiles(dir) {
+function walkAllFiles(dir) {
   const results = [];
   if (!fs.existsSync(dir)) return results;
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      results.push(...walkJsonFiles(full));
-    } else if (entry.isFile() && entry.name.endsWith(".json")) {
+      results.push(...walkAllFiles(full));
+    } else if (entry.isFile()) {
       results.push(full);
     }
   }
   return results.sort();
+}
+
+function walkJsonFiles(dir) {
+  return walkAllFiles(dir).filter((full) => full.endsWith(".json"));
 }
 
 /**
@@ -328,6 +333,12 @@ function resolveSchemaForFile(relPath) {
     return {
       uri: `${SCHEMA_URI_BASE}rp/fogs/index.schema.json`,
       label: "rp/fogs/index.schema.json",
+    };
+  }
+  if (relPath === "resource_packs/crep_rp/sounds/sound_definitions.json") {
+    return {
+      uri: `${SCHEMA_URI_BASE}rp/sounds/index.schema.json`,
+      label: "rp/sounds/index.schema.json",
     };
   }
   if (relPath === "resource_packs/crep_rp/texts/languages.json") {
@@ -635,6 +646,181 @@ function runCrossFileAudits() {
     })}`,
   );
 
+  // --- Audio & Asset Audits ---
+  const soundDefsPath = path.join(RP_DIR, "sounds", "sound_definitions.json");
+  let soundDefsMap = null;
+  const soundViolations = [];
+  if (!fs.existsSync(soundDefsPath)) {
+    soundViolations.push("Missing resource_packs/crep_rp/sounds/sound_definitions.json");
+  } else {
+    try {
+      const soundDefs = readJson(soundDefsPath);
+      const defs = soundDefs?.sound_definitions;
+      if (!defs || typeof defs !== "object" || Array.isArray(defs) || Object.keys(defs).length === 0) {
+        soundViolations.push("sound_definitions must be a non-empty object");
+      } else {
+        soundDefsMap = defs;
+        const rpRootResolved = path.resolve(RP_DIR);
+        for (const [eventId, def] of Object.entries(defs)) {
+          if (!Array.isArray(def?.sounds) || def.sounds.length === 0) {
+            soundViolations.push(`${eventId}: sounds must be a non-empty array`);
+            continue;
+          }
+          for (const entry of def.sounds) {
+            const soundName = typeof entry === "string" ? entry : entry?.name;
+            if (typeof soundName !== "string" || soundName.length === 0) {
+              soundViolations.push(`${eventId}: sound entry missing valid string name`);
+              continue;
+            }
+            if (/\.(ogg|fsb|obb)$/i.test(soundName)) {
+              soundViolations.push(`${eventId}: "${soundName}" must omit file extension`);
+              continue;
+            }
+            if (
+              soundName.startsWith("/") ||
+              soundName.includes("\\") ||
+              soundName.split("/").includes("..")
+            ) {
+              soundViolations.push(`${eventId}: invalid relative sound path "${soundName}"`);
+              continue;
+            }
+            const oggPath = path.resolve(rpRootResolved, `${soundName}.ogg`);
+            const fsbPath = path.resolve(rpRootResolved, `${soundName}.fsb`);
+            const inRp =
+              oggPath.startsWith(rpRootResolved + path.sep) &&
+              fsbPath.startsWith(rpRootResolved + path.sep);
+            const hasOgg =
+              inRp && fs.existsSync(oggPath) && fs.statSync(oggPath).isFile();
+            const hasFsb =
+              inRp && fs.existsSync(fsbPath) && fs.statSync(fsbPath).isFile();
+            if (!hasOgg && !hasFsb) {
+              soundViolations.push(
+                `${eventId}: "${soundName}" missing matching .ogg/.fsb inside resource_packs/crep_rp/`,
+              );
+            }
+          }
+        }
+      }
+    } catch (err) {
+      soundViolations.push(`Invalid JSON in sound_definitions.json: ${err.message}`);
+    }
+  }
+  check(
+    "sound_definitions.json paths resolve to real .ogg/.fsb files inside RP",
+    soundViolations.length === 0,
+    soundViolations.join("; "),
+  );
+
+  const obbFiles = [
+    ...walkAllFiles(path.join(REPO_ROOT, "behavior_packs")),
+    ...walkAllFiles(path.join(REPO_ROOT, "resource_packs")),
+  ]
+    .filter((filePath) => filePath.toLowerCase().endsWith(".obb"))
+    .map((filePath) => toPosix(path.relative(REPO_ROOT, filePath)));
+  check(
+    "Zero stray .obb files inside behavior_packs/ or resource_packs/",
+    obbFiles.length === 0,
+    `Found .obb files: ${obbFiles.join(", ")}`,
+  );
+
+  const scriptFiles = walkAllFiles(path.join(BP_DIR, "scripts")).filter((filePath) =>
+    filePath.endsWith(".js"),
+  );
+  const referencedSoundIds = new Map();
+  const stripCommentsKeepStrings =
+    /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g;
+  const quotedLiteralRegex =
+    /"([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)'|`([^`\\]*(?:\\.[^`\\]*)*)`/g;
+  for (const scriptPath of scriptFiles) {
+    const rel = toPosix(path.relative(REPO_ROOT, scriptPath));
+    const source = fs.readFileSync(scriptPath, "utf8");
+    const stripped = source.replace(stripCommentsKeepStrings, (_m, str) =>
+      str !== undefined ? str : "",
+    );
+    quotedLiteralRegex.lastIndex = 0;
+    let match;
+    while ((match = quotedLiteralRegex.exec(stripped)) !== null) {
+      const value = match[1] ?? match[2] ?? match[3];
+      if (/^crep\.[a-z0-9_.-]+$/i.test(value)) {
+        const refs = referencedSoundIds.get(value) ?? [];
+        refs.push(rel);
+        referencedSoundIds.set(value, refs);
+      }
+    }
+  }
+  const missingSoundIds = [];
+  if (referencedSoundIds.size === 0) {
+    missingSoundIds.push("No crep.* sound event IDs referenced in behavior_packs/crep_bp/scripts/");
+  } else if (!soundDefsMap) {
+    missingSoundIds.push("Cannot verify referenced crep.* IDs because sound_definitions.json is invalid/missing");
+  } else {
+    for (const [soundId, refs] of referencedSoundIds.entries()) {
+      if (!Object.prototype.hasOwnProperty.call(soundDefsMap, soundId)) {
+        missingSoundIds.push(`${soundId} (referenced in ${[...new Set(refs)].join(", ")})`);
+      }
+    }
+  }
+  check(
+    "Custom crep.* sound event IDs referenced in BP scripts are defined in sound_definitions.json",
+    missingSoundIds.length === 0,
+    `Missing/undefined: ${missingSoundIds.join("; ")}`,
+  );
+
+  // --- Model & Animation Sanity Audits ---
+  const nukeGeoPath = path.join(RP_DIR, "models", "entity", "nuke_cloud.geo.json");
+  const nukeAnimPath = path.join(RP_DIR, "animations", "nuke_cloud.animation.json");
+  let nukeGeo = null;
+  let nukeAnim = null;
+  const boneViolations = [];
+  try {
+    nukeGeo = readJson(nukeGeoPath);
+  } catch (err) {
+    boneViolations.push(`Failed reading nuke_cloud.geo.json: ${err.message}`);
+  }
+  try {
+    nukeAnim = readJson(nukeAnimPath);
+  } catch (err) {
+    boneViolations.push(`Failed reading nuke_cloud.animation.json: ${err.message}`);
+  }
+  if (nukeGeo && nukeAnim) {
+    const geoBones = new Set(
+      (nukeGeo?.["minecraft:geometry"]?.[0]?.bones ?? [])
+        .map((bone) => bone?.name)
+        .filter((name) => typeof name === "string"),
+    );
+    let animatedBoneRefs = 0;
+    for (const [animName, animBody] of Object.entries(nukeAnim?.animations ?? {})) {
+      for (const boneName of Object.keys(animBody?.bones ?? {})) {
+        animatedBoneRefs += 1;
+        if (!geoBones.has(boneName)) {
+          boneViolations.push(`${animName} references missing bone "${boneName}"`);
+        }
+      }
+    }
+    if (animatedBoneRefs === 0) {
+      boneViolations.push("nuke_cloud.animation.json defines zero animated bone tracks");
+    }
+  }
+  check(
+    "nuke_cloud.animation.json animated bone names exist in nuke_cloud.geo.json",
+    boneViolations.length === 0,
+    boneViolations.join("; "),
+  );
+
+  const nukeDesc = nukeGeo?.["minecraft:geometry"]?.[0]?.description;
+  const boundsW = nukeDesc?.visible_bounds_width;
+  const boundsH = nukeDesc?.visible_bounds_height;
+  check(
+    "nuke_cloud.geo.json visible_bounds_width and visible_bounds_height are >= 160",
+    typeof boundsW === "number" &&
+      Number.isFinite(boundsW) &&
+      boundsW >= 160 &&
+      typeof boundsH === "number" &&
+      Number.isFinite(boundsH) &&
+      boundsH >= 160,
+    `Found visible_bounds_width=${JSON.stringify(boundsW)}, visible_bounds_height=${JSON.stringify(boundsH)}`,
+  );
+
   return results;
 }
 
@@ -705,7 +891,7 @@ function main() {
     }
   }
 
-  console.log("\n=== Cross-File Manifest & Entity Audits ===");
+  console.log("\n=== Cross-File Manifest, Entity, Audio & Model Audits ===");
   const audits = runCrossFileAudits();
   let auditPassed = 0;
   let auditFailed = 0;

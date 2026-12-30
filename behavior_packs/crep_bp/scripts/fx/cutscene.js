@@ -2,7 +2,7 @@
  * @file Single owner of per-player detonation cutscene camera, fog, input locks, and cleanup.
  */
 
-import { CameraShakeType, InputPermissionCategory, system } from "@minecraft/server";
+import { CameraShakeType, EasingType, InputPermissionCategory, system } from "@minecraft/server";
 import { CONFIG } from "../config.js";
 
 /**
@@ -396,7 +396,7 @@ export function playCutscene(player, dimension, center) {
 
     const faceTarget = {
       x: centerSnapshot.x,
-      y: centerSnapshot.y + 8,
+      y: centerSnapshot.y + CONFIG.CUTSCENE.cameraLookYOffsetStart,
       z: centerSnapshot.z,
     };
 
@@ -435,11 +435,12 @@ export function playCutscene(player, dimension, center) {
             },
             facingLocation: {
               x: centerSnapshot.x,
-              y: centerSnapshot.y + 10,
+              y: centerSnapshot.y + CONFIG.CUTSCENE.cameraLookYOffsetEnd,
               z: centerSnapshot.z,
             },
             easeOptions: {
               easeTime: CONFIG.CUTSCENE.cameraEaseSeconds,
+              easeType: EasingType.OutCubic,
             },
           });
         } catch {

@@ -1,5 +1,5 @@
 /**
- * @file Nuke cloud entity, ground shockwave ring, rim smoke puffs, and layered sound effects.
+ * @file Nuke cloud entity, ground shockwave ring, rim smoke puffs, and custom blast sound effects.
  */
 
 import { CONFIG } from "../config.js";
@@ -40,7 +40,7 @@ export function playFuseSound(dimension, location) {
 }
 
 /**
- * Spawns the mushroom cloud entity, ground shockwave ring, rim smoke ring, and layered boom audio.
+ * Spawns the mushroom cloud entity, ground shockwave ring, rim smoke ring, and custom blast audio.
  * Returns an idempotent handle whose `despawn()` removes the cloud safely.
  * @param {import("@minecraft/server").Dimension} dimension
  * @param {import("@minecraft/server").Vector3} location
@@ -88,7 +88,6 @@ export function spawnNukeEffects(dimension, location) {
   }
 
   playSafeSound(dimension, location, CONFIG.VISUALS.sounds.boomPrimary);
-  playSafeSound(dimension, location, CONFIG.VISUALS.sounds.boomLayered);
 
   let despawned = false;
 
