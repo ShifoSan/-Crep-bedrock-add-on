@@ -1,0 +1,58 @@
+{
+  "format_version": 2,
+  "header": {
+    "name": "Crep v1 Behavior Pack",
+    "description": "Breed creepers with gunpowder to make Crep, a mini-nuke baby creeper.",
+    "uuid": "2ffe83cc-8c11-426e-9c89-02d3773a5296",
+    "version": [
+      1,
+      0,
+      0
+    ],
+    "min_engine_version": [
+      1,
+      26,
+      70
+    ]
+  },
+  "modules": [
+    {
+      "type": "data",
+      "uuid": "550e48cc-2e0d-41cd-8ce4-1d69e7f3eb6c",
+      "version": [
+        1,
+        0,
+        0
+      ]
+    },
+    {
+      "type": "script",
+      "language": "javascript",
+      "uuid": "633df155-4be8-421f-a1df-eee8b409b6bf",
+      "version": [
+        1,
+        0,
+        0
+      ],
+      "entry": "scripts/main.js"
+    }
+  ],
+  "dependencies": [
+    {
+      "uuid": "fa4c6fe9-7203-4e53-9a11-1c15dc079edb",
+      "version": [
+        1,
+        0,
+        0
+      ]
+    },
+    {
+      "module_name": "@minecraft/server",
+      "version": [
+        2,
+        12,
+        0
+      ]
+    }
+  ]
+}

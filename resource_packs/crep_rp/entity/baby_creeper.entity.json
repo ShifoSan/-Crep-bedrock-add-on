@@ -1,0 +1,42 @@
+{
+  "format_version": "1.10.0",
+  "minecraft:client_entity": {
+    "description": {
+      "identifier": "crep:baby_creeper",
+      "min_engine_version": "1.8.0",
+      "materials": {
+        "default": "entity_alphatest"
+      },
+      "textures": {
+        "default": "textures/entity/baby_creeper"
+      },
+      "geometry": {
+        "default": "geometry.creeper.v1.8"
+      },
+      "scripts": {
+        "pre_animation": [
+          "variable.leg_rot = Math.cos(query.modified_distance_moved * 38.17326) * 80.22 * query.modified_move_speed;",
+          "variable.is_priming = query.property('crep:is_priming') ? 1.0 : 0.0;",
+          "variable.prime_pulse = variable.is_priming * (Math.sin(query.life_time * 900.0) * 0.14 + 0.14);",
+          "variable.flash = variable.is_priming * Math.mod(Math.round(query.life_time * 12.0), 2.0);"
+        ],
+        "scale": "1.0 + variable.prime_pulse",
+        "animate": [
+          "creeper_head",
+          "creeper_legs"
+        ]
+      },
+      "animations": {
+        "creeper_head": "animation.common.look_at_target",
+        "creeper_legs": "animation.creeper.legs"
+      },
+      "render_controllers": [
+        "controller.render.crep.baby_creeper"
+      ],
+      "spawn_egg": {
+        "base_color": "#6BBF3B",
+        "overlay_color": "#FF9B2F"
+      }
+    }
+  }
+}

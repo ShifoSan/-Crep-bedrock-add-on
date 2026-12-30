@@ -1,0 +1,18 @@
+{
+  "format_version": 2,
+  "header": {
+    "name": "Crep v1 Resource Pack",
+    "description": "Visuals, mushroom cloud geometry, particles, and fog for the Crep mini-nuke baby creeper add-on.",
+    "uuid": "fa4c6fe9-7203-4e53-9a11-1c15dc079edb",
+    "version": [1, 0, 0],
+    "min_engine_version": [1, 26, 70]
+  },
+  "modules": [
+    {
+      "description": "Crep v1 resource assets",
+      "type": "resources",
+      "uuid": "494d3b67-a7ed-4b7f-b97c-071e49565fdc",
+      "version": [1, 0, 0]
+    }
+  ]
+}
