@@ -538,6 +538,39 @@ function runCrossFileAudits() {
     `Found offspring=${JSON.stringify(offspring)}`,
   );
 
+  const babyMovement = babyEntity.components?.["minecraft:movement"];
+  check(
+    "baby_creeper.json defines base minecraft:movement",
+    Boolean(babyMovement && typeof babyMovement.value === "number"),
+    `Found base minecraft:movement=${JSON.stringify(babyMovement)}`,
+  );
+
+  const babyClientPath = path.join(RP_DIR, "entity", "baby_creeper.entity.json");
+  const babyGeoPath = path.join(RP_DIR, "models", "entity", "baby_creeper.geo.json");
+  const babyClient = fs.existsSync(babyClientPath) ? readJson(babyClientPath) : null;
+  const babyGeo = fs.existsSync(babyGeoPath) ? readJson(babyGeoPath) : null;
+  const babyDesc = babyClient?.["minecraft:client_entity"]?.description;
+  const babyGeoId = babyGeo?.["minecraft:geometry"]?.[0]?.description?.identifier;
+  check(
+    "baby_creeper.entity.json uses self-contained geometry, creeper material, and scripts.initialize",
+    Boolean(
+      babyDesc &&
+        babyDesc.geometry?.default === "geometry.crep.baby_creeper" &&
+        babyGeoId === "geometry.crep.baby_creeper" &&
+        babyDesc.materials?.default === "creeper" &&
+        Array.isArray(babyDesc.scripts?.initialize) &&
+        babyDesc.scripts.initialize.length > 0 &&
+        !("min_engine_version" in babyDesc),
+    ),
+    `Found desc=${JSON.stringify({
+      geometry: babyDesc?.geometry,
+      geoId: babyGeoId,
+      materials: babyDesc?.materials,
+      hasInitialize: Array.isArray(babyDesc?.scripts?.initialize),
+      min_engine_version: babyDesc?.min_engine_version,
+    })}`,
+  );
+
   return results;
 }
 
