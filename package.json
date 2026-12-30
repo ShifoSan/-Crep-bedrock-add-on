@@ -11,7 +11,7 @@
     "test": "node --test tests/*.test.mjs",
     "validate:mct": "mct validate addon -i . -o out/mct-validate --json",
     "render:cloud": "mct render model resource_packs/crep_rp/models/entity/nuke_cloud.geo.json out/nuke_cloud_preview.png -i . --no-gpu --no-vanilla --view three-quarter --no-grid",
-    "export": "mct export addon -i . -o out/dist --format mcaddon"
+    "export": "node scripts-dev/export-addon.mjs"
   },
   "devDependencies": {
     "@minecraft/bedrock-schemas": "1.26.70",
