@@ -189,6 +189,18 @@ function createAjvValidator() {
         anyOf.push({ type: "array", items: { type: "string" } });
       }
       appliedShims.push(`${relKey}: items.anyOf add string[]`);
+    } else if (relKey === "bp/entities/entity_minecraft_timer.schema.json") {
+      // Retail Bedrock 1.26.70 strictly rejects scalar/array timer.time ("expected an object").
+      schema.properties.time = {
+        type: "object",
+        required: ["min", "max"],
+        additionalProperties: false,
+        properties: {
+          min: { type: "number" },
+          max: { type: "number" },
+        },
+      };
+      appliedShims.push(`${relKey}: time require { min, max } object (1.26.70 strict)`);
     } else if (relKey === "rp/fogs/fog_settings.schema.json") {
       // Upstream mistakenly types description.identifier as "boolean" despite sample "'custom:my_fog'".
       schema.properties.description.properties.identifier.type = "string";
@@ -543,6 +555,58 @@ function runCrossFileAudits() {
     "baby_creeper.json defines base minecraft:movement",
     Boolean(babyMovement && typeof babyMovement.value === "number"),
     `Found base minecraft:movement=${JSON.stringify(babyMovement)}`,
+  );
+
+  const rangeViolations = [];
+  for (const entPath of walkJsonFiles(path.join(BP_DIR, "entities"))) {
+    const rel = toPosix(path.relative(REPO_ROOT, entPath));
+    const ent = readJson(entPath)?.["minecraft:entity"] ?? {};
+    const containers = [
+      ["components", ent.components ?? {}],
+      ...Object.entries(ent.component_groups ?? {}).map(([g, body]) => [
+        `component_groups.${g}`,
+        body ?? {},
+      ]),
+    ];
+    for (const [label, map] of containers) {
+      const timer = map["minecraft:timer"];
+      if (timer && "time" in timer) {
+        const t = timer.time;
+        const ok =
+          t &&
+          typeof t === "object" &&
+          !Array.isArray(t) &&
+          typeof t.min === "number" &&
+          typeof t.max === "number" &&
+          Number.isFinite(t.min) &&
+          Number.isFinite(t.max);
+        if (!ok) {
+          rangeViolations.push(`${rel}:${label}.minecraft:timer.time=${JSON.stringify(t)}`);
+        }
+      }
+      const look = map["minecraft:behavior.look_at_player"];
+      if (look && "look_time" in look) {
+        const lt = look.look_time;
+        const ok =
+          lt &&
+          typeof lt === "object" &&
+          !Array.isArray(lt) &&
+          typeof lt.min === "number" &&
+          typeof lt.max === "number" &&
+          Number.isFinite(lt.min) &&
+          Number.isFinite(lt.max);
+        if (!ok) {
+          rangeViolations.push(
+            `${rel}:${label}.minecraft:behavior.look_at_player.look_time=${JSON.stringify(lt)}`,
+          );
+        }
+      }
+    }
+  }
+  check(
+    "All BP entity minecraft:timer.time and look_time fields use strict 1.26.70 { min, max } objects",
+    rangeViolations.length === 0,
+    `Violations: ${rangeViolations.join(", ")}`,
   );
 
   const babyClientPath = path.join(RP_DIR, "entity", "baby_creeper.entity.json");
