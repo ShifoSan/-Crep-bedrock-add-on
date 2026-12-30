@@ -159,81 +159,341 @@ function setPixel(buf, width, x, y, r, g, b, a) {
   buf[idx + 3] = clampByte(a);
 }
 
+function ridgeNoise(x, y, seed, octaves = 3) {
+  let val = 0;
+  let amp = 0.5;
+  let freq = 1;
+  let norm = 0;
+  for (let i = 0; i < octaves; i++) {
+    const n = valueNoise(x * freq, y * freq, seed + i * 47);
+    const r = 1.0 - Math.abs(n * 2.0 - 1.0);
+    val += r * r * amp;
+    norm += amp;
+    amp *= 0.5;
+    freq *= 2.03;
+  }
+  return val / norm;
+}
+
+function warpedFbm(x, y, seed, warpStrength = 2.2, octaves = 3) {
+  const wx = fbm(x * 0.8 + 3.1, y * 0.8 + 1.7, seed + 13, 2) - 0.5;
+  const wy = fbm(x * 0.8 - 2.3, y * 0.8 + 4.9, seed + 29, 2) - 0.5;
+  return fbm(x + wx * warpStrength, y + wy * warpStrength, seed, octaves);
+}
+
 function generateNukeCloudTga() {
-  const W = 128;
-  const H = 128;
+  const W = 256;
+  const H = 256;
+  const TILE = 64;
   const rgba = Buffer.alloc(W * H * 4);
 
-  for (let y = 0; y < H; y++) {
-    for (let x = 0; x < W; x++) {
-      const qx = x % 64;
-      const qy = y % 64;
-      // Blocky 2x2 Minecraft pixel-art quantization mixed with fine grain
-      const bx = Math.floor(qx / 2);
-      const by = Math.floor(qy / 2);
-      const nMacro = fbm(bx / 7, by / 7, 101, 3);
-      const nFine = hash2D(qx, qy, 211);
+  function smoothstep(edge0, edge1, x) {
+    const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+    return t * t * (3 - 2 * t);
+  }
 
-      if (x < 64 && y < 64) {
-        // Q0 [0..64, 0..64]: Incandescent fiery core (alpha=3 full emissive)
-        const dx = (qx - 31.5) / 31.5;
-        const dy = (qy - 31.5) / 31.5;
-        const radial = Math.min(1, Math.hypot(dx, dy));
-        const heat = Math.max(0, Math.min(1, 1.0 - radial * 0.58 + (nMacro - 0.5) * 0.55 + (nFine - 0.5) * 0.14));
-        let rgb;
-        if (heat > 0.72) {
-          rgb = lerpRgb([255, 232, 112], [255, 253, 224], (heat - 0.72) / 0.28);
-        } else if (heat > 0.4) {
-          rgb = lerpRgb([255, 148, 32], [255, 232, 112], (heat - 0.4) / 0.32);
+  for (let y = 0; y < H; y++) {
+    const row = Math.floor(y / TILE);
+    const ty = y % TILE;
+    const v = ty / (TILE - 1); // 0=top, 1=bottom
+    const by = Math.floor(ty / 2);
+
+    for (let x = 0; x < W; x++) {
+      const col = Math.floor(x / TILE);
+      const tx = x % TILE;
+      const u = tx / (TILE - 1);
+      const bx = Math.floor(tx / 2);
+
+      // Blend chunky 2x2 Minecraft pixel-art grain with subtle 1px crispness
+      const nFine = hash2D(tx, ty, 211 + row * 17 + col * 31) - 0.5;
+      const nBlock = hash2D(bx, by, 389 + row * 23 + col * 41) - 0.5;
+      const cx = (tx - 31.5) / 31.5;
+      const cy = (ty - 31.5) / 31.5;
+      const rad = Math.min(1, Math.hypot(cx, cy));
+
+      let rgb = [128, 128, 128];
+      let alpha = 255;
+
+      if (row === 0) {
+        // Row 0: Incandescent plasma & core (alpha=3 full emissive; slight rim variation on plasmaVein)
+        if (col === 0) {
+          // (0,0) White-hot plasma A
+          const w = warpedFbm(bx / 6.5, by / 6.5, 101, 2.4, 3);
+          const core = 1.0 - rad * 0.42;
+          const heat = Math.max(0, Math.min(1, core * 0.55 + w * 0.58 + nFine * 0.08));
+          if (heat > 0.72) {
+            rgb = lerpRgb([255, 240, 128], [255, 255, 240], (heat - 0.72) / 0.28);
+          } else if (heat > 0.42) {
+            rgb = lerpRgb([255, 154, 28], [255, 240, 128], (heat - 0.42) / 0.30);
+          } else {
+            rgb = lerpRgb([230, 82, 16], [255, 154, 28], heat / 0.42);
+          }
+          alpha = 3;
+        } else if (col === 1) {
+          // (1,0) Golden plasma swirl B
+          const w = warpedFbm(bx / 5.2 + 4.0, by / 5.2 - 1.5, 131, 3.0, 3);
+          const r = ridgeNoise(bx / 6.0, by / 6.0, 149, 2);
+          const heat = Math.max(0, Math.min(1, w * 0.62 + r * 0.38 + (1.0 - rad) * 0.16 + nBlock * 0.08));
+          if (heat > 0.74) {
+            rgb = lerpRgb([255, 232, 108], [255, 253, 224], (heat - 0.74) / 0.26);
+          } else if (heat > 0.44) {
+            rgb = lerpRgb([255, 140, 22], [255, 232, 108], (heat - 0.44) / 0.30);
+          } else {
+            rgb = lerpRgb([214, 68, 16], [255, 140, 22], heat / 0.44);
+          }
+          alpha = 3;
+        } else if (col === 2) {
+          // (2,0) Vertical rising stem plasma veins
+          const stretch = warpedFbm(bx / 3.4, by / 11.5, 167, 1.9, 3);
+          const streaks = ridgeNoise(bx / 2.8, by / 13.0, 181, 3);
+          const vein = Math.max(0, Math.min(1, streaks * 0.66 + stretch * 0.40 + nFine * 0.08));
+          if (vein > 0.68) {
+            rgb = lerpRgb([255, 232, 118], [255, 254, 232], (vein - 0.68) / 0.32);
+            alpha = 3;
+          } else if (vein > 0.38) {
+            rgb = lerpRgb([255, 128, 22], [255, 232, 118], (vein - 0.38) / 0.30);
+            alpha = 3 + Math.round((1.0 - (vein - 0.38) / 0.30) * 14);
+          } else {
+            rgb = lerpRgb([188, 52, 16], [255, 128, 22], vein / 0.38);
+            alpha = 18 + Math.round((1.0 - vein / 0.38) * 18);
+          }
         } else {
-          rgb = lerpRgb([232, 86, 18], [255, 148, 32], heat / 0.4);
+          // (3,0) Convective solar flash core
+          const cell = ridgeNoise(bx / 5.5, by / 5.5, 199, 3);
+          const w = warpedFbm(bx / 7.0, by / 7.0, 223, 2.0, 3);
+          const heat = Math.max(0, Math.min(1, 0.25 + w * 0.46 + (1.0 - cell) * 0.32 + (1.0 - rad) * 0.22 + nFine * 0.06));
+          if (heat > 0.68) {
+            rgb = lerpRgb([255, 246, 168], [255, 255, 248], (heat - 0.68) / 0.32);
+          } else if (heat > 0.38) {
+            rgb = lerpRgb([255, 174, 48], [255, 246, 168], (heat - 0.38) / 0.30);
+          } else {
+            rgb = lerpRgb([240, 102, 22], [255, 174, 48], heat / 0.38);
+          }
+          alpha = 3;
         }
-        setPixel(rgba, W, x, y, rgb[0], rgb[1], rgb[2], 3);
-      } else if (x >= 64 && y < 64) {
-        // Q1 [64..128, 0..64]: Glowing orange-red transitional embers / under-cap glow (alpha=90 medium emissive)
-        const verticalGlow = qy / 63; // brighter/hotter toward bottom edge (underbelly)
-        const ember = Math.max(0, Math.min(1, verticalGlow * 0.65 + (nMacro - 0.35) * 0.7 + (nFine - 0.5) * 0.16));
-        let rgb;
-        if (ember > 0.76) {
-          rgb = lerpRgb([255, 134, 28], [255, 214, 86], (ember - 0.76) / 0.24);
-        } else if (ember > 0.42) {
-          rgb = lerpRgb([186, 46, 16], [255, 134, 28], (ember - 0.42) / 0.34);
+      } else if (row === 1) {
+        // Row 1: Cracked molten embers & fiery backlit cap underbelly (alpha=70..118; hotter cracks = lower alpha)
+        if (col === 0) {
+          // (0,1) Cracked volcanic ember crust A
+          const wx = bx / 6.2 + (fbm(bx / 8, by / 8, 251, 2) - 0.5) * 1.6;
+          const wy = by / 6.2 + (fbm(bx / 8 + 5, by / 8 - 3, 263, 2) - 0.5) * 1.6;
+          const r = ridgeNoise(wx, wy, 277, 3);
+          const crack = Math.pow(r, 3.2);
+          const crustNoise = fbm(bx / 5.0, by / 5.0, 293, 2);
+          const heat = Math.max(0, Math.min(1, crack * 1.15 + crustNoise * 0.20 + nFine * 0.07));
+          if (heat > 0.62) {
+            rgb = lerpRgb([255, 152, 26], [255, 232, 108], (heat - 0.62) / 0.38);
+          } else if (heat > 0.30) {
+            rgb = lerpRgb([178, 44, 16], [255, 152, 26], (heat - 0.30) / 0.32);
+          } else {
+            rgb = lerpRgb([58, 20, 16], [178, 44, 16], heat / 0.30);
+          }
+          // Hot cracks = 70, cooled crust = 110
+          alpha = lerp(110, 70, smoothstep(0.22, 0.78, heat));
+        } else if (col === 1) {
+          // (1,1) Vertical stem magma fractures B
+          const wx = bx / 3.2 + (fbm(bx / 5, by / 10, 311, 2) - 0.5) * 1.2;
+          const wy = by / 12.0;
+          const r = ridgeNoise(wx, wy, 331, 3);
+          const crack = Math.pow(r, 2.7);
+          const rib = fbm(bx / 4.2, by / 10.5, 347, 2);
+          const heat = Math.max(0, Math.min(1, crack * 1.05 + rib * 0.26 + nBlock * 0.08));
+          if (heat > 0.60) {
+            rgb = lerpRgb([255, 138, 24], [255, 224, 96], (heat - 0.60) / 0.40);
+          } else if (heat > 0.28) {
+            rgb = lerpRgb([146, 36, 16], [255, 138, 24], (heat - 0.28) / 0.32);
+          } else {
+            rgb = lerpRgb([46, 20, 18], [146, 36, 16], heat / 0.28);
+          }
+          alpha = lerp(108, 72, smoothstep(0.20, 0.78, heat));
+        } else if (col === 2) {
+          // (2,1) Fiery backlit cap underbelly A (brighter glowing bottom curl rising into cooled soot)
+          const w = warpedFbm(bx / 5.5, by / 5.0, 367, 2.4, 3);
+          const billow = Math.abs(w * 2.0 - 1.0);
+          const bottomGlow = smoothstep(0.05, 0.92, v);
+          const heat = Math.max(0, Math.min(1, bottomGlow * 0.62 + (1.0 - billow) * 0.48 + nFine * 0.08));
+          if (heat > 0.72) {
+            rgb = lerpRgb([255, 146, 28], [255, 218, 92], (heat - 0.72) / 0.28);
+          } else if (heat > 0.40) {
+            rgb = lerpRgb([172, 46, 18], [255, 146, 28], (heat - 0.40) / 0.32);
+          } else {
+            rgb = lerpRgb([58, 24, 20], [172, 46, 18], heat / 0.40);
+          }
+          alpha = lerp(118, 75, smoothstep(0.24, 0.80, heat));
         } else {
-          rgb = lerpRgb([86, 32, 22], [186, 46, 16], ember / 0.42);
+          // (3,1) Boiling ember undercut curls B
+          const w = warpedFbm(bx / 4.8 + 2.5, by / 4.8, 383, 2.8, 3);
+          const r = ridgeNoise(bx / 5.8, by / 5.8, 397, 2);
+          const curl = Math.max(0, Math.min(1, w * 0.56 + r * 0.46 + (0.5 - Math.abs(v - 0.55)) * 0.28 + nBlock * 0.08));
+          if (curl > 0.70) {
+            rgb = lerpRgb([255, 134, 24], [255, 214, 88], (curl - 0.70) / 0.30);
+          } else if (curl > 0.36) {
+            rgb = lerpRgb([156, 38, 18], [255, 134, 24], (curl - 0.36) / 0.34);
+          } else {
+            rgb = lerpRgb([50, 22, 20], [156, 38, 18], curl / 0.36);
+          }
+          alpha = lerp(116, 76, smoothstep(0.22, 0.78, curl));
         }
-        setPixel(rgba, W, x, y, rgb[0], rgb[1], rgb[2], 90);
-      } else if (x < 64 && y >= 64) {
-        // Q2 [0..64, 64..128]: Thick opaque dusty tan-brown-grey ground skirt (alpha=255 matte)
-        const dust = Math.max(0, Math.min(1, nMacro * 0.78 + nFine * 0.22));
-        const verticalDust = (63 - qy) / 63;
-        const tone = Math.max(0, Math.min(1, dust * 0.8 + verticalDust * 0.2));
-        let rgb;
-        if (tone > 0.65) {
-          rgb = lerpRgb([158, 134, 108], [186, 162, 132], (tone - 0.65) / 0.35);
-        } else if (tone > 0.35) {
-          rgb = lerpRgb([118, 100, 84], [158, 134, 108], (tone - 0.35) / 0.3);
+      } else if (row === 2) {
+        // Row 2: Layered dark charcoal/ash smoke billows (alpha=255 matte!)
+        alpha = 255;
+        if (col === 0) {
+          // (0,2) Crown billow A — sunlit highlight top, deep soot crevices
+          const w = warpedFbm(bx / 5.6, by / 5.6, 409, 2.3, 3);
+          const puff = 1.0 - Math.abs(w * 2.0 - 1.0);
+          const topLight = 1.0 - v;
+          const underWarm = smoothstep(0.68, 1.0, v) * (0.4 + puff * 0.6);
+          const shade = Math.max(0, Math.min(1, puff * 0.58 + topLight * 0.34 + w * 0.16 + nBlock * 0.10 + nFine * 0.06));
+          if (shade > 0.68) {
+            rgb = lerpRgb([86, 76, 72], [134, 118, 106], (shade - 0.68) / 0.32);
+          } else if (shade > 0.34) {
+            rgb = lerpRgb([46, 39, 38], [86, 76, 72], (shade - 0.34) / 0.34);
+          } else {
+            rgb = lerpRgb([24, 20, 22], [46, 39, 38], shade / 0.34);
+          }
+          rgb = lerpRgb(rgb, [102, 58, 40], underWarm * 0.45);
+        } else if (col === 1) {
+          // (1,2) Outer cap smoke B — dark billowing ash with warm orange under-bounce
+          const w = warpedFbm(bx / 4.9 + 1.8, by / 5.2, 431, 2.6, 3);
+          const w2 = fbm(bx / 3.5, by / 3.5, 443, 2);
+          const shade = Math.max(0, Math.min(1, w * 0.64 + w2 * 0.24 + (1.0 - v) * 0.16 + nFine * 0.09));
+          const warmBounce = smoothstep(0.55, 1.0, v) * (0.45 + w2 * 0.55);
+          if (shade > 0.66) {
+            rgb = lerpRgb([82, 70, 65], [118, 102, 92], (shade - 0.66) / 0.34);
+          } else if (shade > 0.32) {
+            rgb = lerpRgb([44, 36, 34], [82, 70, 65], (shade - 0.32) / 0.34);
+          } else {
+            rgb = lerpRgb([26, 21, 21], [44, 36, 34], shade / 0.32);
+          }
+          rgb = lerpRgb(rgb, [148, 74, 38], warmBounce * 0.52);
+        } else if (col === 2) {
+          // (2,2) Stormy ash plume C — high-contrast diagonal cauliflower folds
+          const dx = (bx + by * 0.35) / 5.4;
+          const dy = (by - bx * 0.22) / 5.4;
+          const w = warpedFbm(dx, dy, 463, 2.2, 3);
+          const crest = Math.pow(w, 1.15);
+          const shade = Math.max(0, Math.min(1, crest * 0.72 + (1.0 - v) * 0.22 + nBlock * 0.11 + nFine * 0.07));
+          if (shade > 0.70) {
+            rgb = lerpRgb([96, 86, 80], [146, 134, 124], (shade - 0.70) / 0.30);
+          } else if (shade > 0.36) {
+            rgb = lerpRgb([50, 44, 44], [96, 86, 80], (shade - 0.36) / 0.34);
+          } else {
+            rgb = lerpRgb([24, 21, 24], [50, 44, 44], shade / 0.36);
+          }
         } else {
-          rgb = lerpRgb([84, 72, 62], [118, 100, 84], tone / 0.35);
+          // (3,2) Stem outer ash rib D — vertical striated torn charcoal wisps
+          const w = warpedFbm(bx / 3.0, by / 11.0, 487, 1.8, 3);
+          const stripe = fbm(bx / 2.2, by / 14.0, 499, 2);
+          const shade = Math.max(0, Math.min(1, w * 0.58 + stripe * 0.36 + (1.0 - v) * 0.10 + nFine * 0.10));
+          const warmEdge = smoothstep(0.60, 1.0, v) * (0.4 + stripe * 0.6);
+          if (shade > 0.66) {
+            rgb = lerpRgb([86, 76, 69], [128, 114, 102], (shade - 0.66) / 0.34);
+          } else if (shade > 0.34) {
+            rgb = lerpRgb([46, 40, 38], [86, 76, 69], (shade - 0.34) / 0.32);
+          } else {
+            rgb = lerpRgb([26, 22, 22], [46, 40, 38], shade / 0.34);
+          }
+          rgb = lerpRgb(rgb, [132, 68, 38], warmEdge * 0.34);
         }
-        setPixel(rgba, W, x, y, rgb[0], rgb[1], rgb[2], 255);
       } else {
-        // Q3 [64..128, 64..128]: Dark billowing smoke crown (alpha=255 matte)
-        const billow = fbm(bx / 6, by / 6, 307, 3);
-        const shade = Math.max(0, Math.min(1, billow * 0.82 + nFine * 0.18));
-        let rgb;
-        if (shade > 0.68) {
-          rgb = lerpRgb([82, 70, 65], [112, 96, 86], (shade - 0.68) / 0.32);
-        } else if (shade > 0.34) {
-          rgb = lerpRgb([48, 41, 39], [82, 70, 65], (shade - 0.34) / 0.34);
+        // Row 3: Ground dust surge & crisp pale Wilson condensation ring (alpha=255 matte!)
+        alpha = 255;
+        if (col === 0) {
+          // (0,3) Outer ground surge dust A — rolling horizontal tan-ochre-grey strata
+          const w = warpedFbm(bx / 7.5, by / 4.2, 521, 2.0, 3);
+          const strata = Math.sin(v * Math.PI * 3.0 + w * 3.2) * 0.5 + 0.5;
+          const topDust = 1.0 - v;
+          const tone = Math.max(0, Math.min(1, w * 0.56 + strata * 0.22 + topDust * 0.24 + nBlock * 0.08 + nFine * 0.09));
+          if (tone > 0.68) {
+            rgb = lerpRgb([166, 142, 114], [206, 180, 148], (tone - 0.68) / 0.32);
+          } else if (tone > 0.35) {
+            rgb = lerpRgb([118, 100, 82], [166, 142, 114], (tone - 0.35) / 0.33);
+          } else {
+            rgb = lerpRgb([80, 68, 56], [118, 100, 82], tone / 0.35);
+          }
+        } else if (col === 1) {
+          // (1,3) Inner scorched ground surge dust B
+          const w = warpedFbm(bx / 6.2 + 3.0, by / 4.6, 547, 2.4, 3);
+          const tone = Math.max(0, Math.min(1, w * 0.68 + (1.0 - v) * 0.24 + nBlock * 0.10 + nFine * 0.08));
+          const emberTint = smoothstep(0.65, 1.0, v) * w;
+          if (tone > 0.66) {
+            rgb = lerpRgb([144, 116, 90], [182, 148, 116], (tone - 0.66) / 0.34);
+          } else if (tone > 0.32) {
+            rgb = lerpRgb([96, 78, 64], [144, 116, 90], (tone - 0.32) / 0.34);
+          } else {
+            rgb = lerpRgb([66, 52, 44], [96, 78, 64], tone / 0.32);
+          }
+          rgb = lerpRgb(rgb, [142, 82, 48], emberTint * 0.36);
+        } else if (col === 2) {
+          // (2,3) Wilson ring mist A — crisp wispy pale white condensation collar
+          const streak = warpedFbm(bx / 11.0, by / 2.8, 571, 1.6, 3);
+          const fineWisp = fbm(bx / 6.5, by / 2.0, 587, 2);
+          const shade = Math.max(0, Math.min(1, streak * 0.56 + fineWisp * 0.22 + (1.0 - v) * 0.24 + nFine * 0.05));
+          if (shade > 0.58) {
+            rgb = lerpRgb([232, 238, 244], [254, 255, 255], (shade - 0.58) / 0.42);
+          } else if (shade > 0.28) {
+            rgb = lerpRgb([204, 214, 226], [232, 238, 244], (shade - 0.28) / 0.30);
+          } else {
+            rgb = lerpRgb([188, 200, 214], [204, 214, 226], shade / 0.28);
+          }
         } else {
-          rgb = lerpRgb([28, 24, 23], [48, 41, 39], shade / 0.34);
+          // (3,3) Wilson ring mist B — soft ivory-white vapor w/ delicate warm bottom bounce
+          const streak = warpedFbm(bx / 10.0 + 2.1, by / 3.0, 607, 1.8, 3);
+          const shade = Math.max(0, Math.min(1, streak * 0.62 + (1.0 - v) * 0.28 + nBlock * 0.06 + nFine * 0.04));
+          if (shade > 0.55) {
+            rgb = lerpRgb([232, 232, 236], [254, 252, 248], (shade - 0.55) / 0.45);
+          } else {
+            rgb = lerpRgb([198, 196, 202], [232, 232, 236], shade / 0.55);
+          }
+          const warm = smoothstep(0.68, 1.0, v) * 0.32;
+          rgb = lerpRgb(rgb, [224, 196, 172], warm);
         }
-        setPixel(rgba, W, x, y, rgb[0], rgb[1], rgb[2], 255);
       }
+
+      setPixel(rgba, W, x, y, rgb[0], rgb[1], rgb[2], alpha);
     }
   }
 
   writeBinary("resource_packs/crep_rp/textures/entity/nuke_cloud.tga", encodeTgaBgra(W, H, rgba));
+
+  // Write debug atlas visualization (RGB left | inverted emissive intensity right) into gitignored out/.
+  const GAP = 8;
+  const DW = W * 2 + GAP;
+  const dbg = Buffer.alloc(DW * H * 4);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < DW; x++) {
+      if (x >= W && x < W + GAP) {
+        setPixel(dbg, DW, x, y, 22, 26, 34, 255);
+        continue;
+      }
+      const isRight = x >= W + GAP;
+      const sx = isRight ? x - W - GAP : x;
+      const src = (y * W + sx) * 4;
+      const r = rgba[src];
+      const g = rgba[src + 1];
+      const b = rgba[src + 2];
+      const a = rgba[src + 3];
+      const isGrid = sx % TILE === 0 || y % TILE === 0;
+      if (isGrid) {
+        setPixel(dbg, DW, x, y, 70, 220, 255, 255);
+      } else if (!isRight) {
+        setPixel(dbg, DW, x, y, r, g, b, 255);
+      } else {
+        // Inverted entity_emissive alpha visualization: low alpha = bright white/amber glow, 255 = dark matte slate.
+        const emissive = 1.0 - a / 255.0;
+        let er, eg, eb;
+        if (emissive > 0.85) {
+          [er, eg, eb] = lerpRgb([255, 228, 128], [255, 255, 245], (emissive - 0.85) / 0.15);
+        } else if (emissive > 0.35) {
+          [er, eg, eb] = lerpRgb([180, 56, 22], [255, 228, 128], (emissive - 0.35) / 0.50);
+        } else {
+          [er, eg, eb] = lerpRgb([28, 32, 42], [180, 56, 22], emissive / 0.35);
+        }
+        setPixel(dbg, DW, x, y, er, eg, eb, 255);
+      }
+    }
+  }
+  writeBinary("out/nuke_cloud_atlas_debug.png", encodePng(DW, H, dbg));
 }
 
 function generateBabyCreeperPng() {

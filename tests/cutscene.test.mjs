@@ -49,6 +49,12 @@ export const CameraShakeType = {
   Rotational: "Rotational",
 };
 
+export const EasingType = {
+  Linear: "Linear",
+  OutCubic: "OutCubic",
+  InOutSine: "InOutSine",
+};
+
 export const InputPermissionCategory = {
   Camera: 1,
   Movement: 2,
@@ -95,6 +101,9 @@ const {
   playLocalReaction,
   resetPlayerSafety,
 } = await import("../behavior_packs/crep_bp/scripts/fx/cutscene.js");
+const { playFuseSound, spawnNukeEffects } = await import(
+  "../behavior_packs/crep_bp/scripts/fx/nukeVisuals.js"
+);
 
 function createMockPlayer(id = "player-1") {
   const calls = [];
@@ -212,7 +221,7 @@ test("playCutscene stacks shake on overlapping detonation and restores cleanly a
   assert.equal(stackedShakes[0].opts.duration, CONFIG.CUTSCENE.shake.stackedDuration);
   assert.equal(player.calls.filter((c) => c.op === "fade").length, 1);
 
-  // Tick 3: lock Movement & Camera, push blast fog, snap free camera, start shake.
+  // Tick 3: lock Movement & Camera, push blast fog, snap hero free camera, start shake.
   scheduler.advanceTo(CONFIG.CUTSCENE.showStartTick);
   assert.equal(
     player.calls.filter((c) => c.op === "input" && c.enabled === false).length,
@@ -222,20 +231,51 @@ test("playCutscene stacks shake on overlapping detonation and restores cleanly a
     player.calls.filter((c) => c.op === "fogPush" && c.fogId === CONFIG.IDS.blastFog).length,
     1,
   );
-  assert.equal(
-    player.calls.filter((c) => c.op === "setCamera" && c.preset === "minecraft:free").length,
-    1,
+  const initialCameras = player.calls.filter(
+    (c) => c.op === "setCamera" && c.preset === "minecraft:free",
   );
+  assert.equal(initialCameras.length, 1);
+  assert.deepEqual(initialCameras[0].opts.location, {
+    x: center.x,
+    y: center.y + CONFIG.CUTSCENE.cameraUpDist,
+    z: center.z + CONFIG.CUTSCENE.cameraBackDist,
+  });
+  assert.deepEqual(initialCameras[0].opts.facingLocation, {
+    x: center.x,
+    y: center.y + CONFIG.CUTSCENE.cameraLookYOffsetStart,
+    z: center.z,
+  });
+
+  // Tick 4: slow OutCubic pullback ease tilting further upward into the towering cloud.
+  scheduler.advanceTo(CONFIG.CUTSCENE.showStartTick + 1);
+  const allCameras = player.calls.filter(
+    (c) => c.op === "setCamera" && c.preset === "minecraft:free",
+  );
+  assert.equal(allCameras.length, 2);
+  assert.deepEqual(allCameras[1].opts.location, {
+    x: center.x,
+    y: center.y + CONFIG.CUTSCENE.cameraUpDist,
+    z: center.z + CONFIG.CUTSCENE.cameraBackDist + CONFIG.CUTSCENE.cameraPullBackExtra,
+  });
+  assert.deepEqual(allCameras[1].opts.facingLocation, {
+    x: center.x,
+    y: center.y + CONFIG.CUTSCENE.cameraLookYOffsetEnd,
+    z: center.z,
+  });
+  assert.deepEqual(allCameras[1].opts.easeOptions, {
+    easeTime: CONFIG.CUTSCENE.cameraEaseSeconds,
+    easeType: "OutCubic",
+  });
 
   // Overlapping blast mid-aerial: still only fires stacked shake.
   assert.equal(playCutscene(player, dimension, { x: -2, y: 64, z: -2 }), false);
   assert.equal(player.calls.filter((c) => c.op === "input" && c.enabled === false).length, 2);
 
-  // Tick 35: return blink fade.
+  // Tick 68: return blink fade.
   scheduler.advanceTo(CONFIG.CUTSCENE.returnBlinkTick);
   assert.equal(player.calls.filter((c) => c.op === "fade").length, 2);
 
-  // Tick 39: single-owner restore clears locks, fog, camera, shake, and cancels safety timer.
+  // Tick 74: single-owner restore clears locks, fog, camera, shake, and cancels safety timer.
   scheduler.advanceTo(CONFIG.CUTSCENE.restoreTick);
   assert.equal(
     player.calls.filter((c) => c.op === "input" && c.enabled === true).length,
@@ -249,6 +289,143 @@ test("playCutscene stacks shake on overlapping detonation and restores cleanly a
   // Double-cleanup via safety timeout tick or respawn is strictly idempotent for active tracker.
   scheduler.advanceTo(CONFIG.CUTSCENE.safetyTimeoutTicks);
   assert.equal(player.calls.filter((c) => c.op === "cameraClear").length, 1);
+});
+
+test("v2 timing window keeps cloudDespawnTick and restoreTick strictly inside return-blink peak darkness", () => {
+  const {
+    showStartTick,
+    initialFlash,
+    cameraEaseSeconds,
+    returnBlinkTick,
+    returnBlink,
+    restoreTick,
+    endTick,
+    safetyTimeoutTicks,
+  } = CONFIG.CUTSCENE;
+  const { cloudDespawnTick } = CONFIG.VISUALS;
+
+  const durationSec = endTick / 20;
+  assert.ok(durationSec >= 3.6 && durationSec <= 4.0, `expected 3.6-4.0s window, got ${durationSec}s`);
+
+  const flashPeakStart = initialFlash.fadeInTime * 20;
+  const flashPeakEnd = flashPeakStart + initialFlash.holdTime * 20;
+  assert.ok(
+    showStartTick >= flashPeakStart && showStartTick <= flashPeakEnd,
+    `showStartTick (${showStartTick}) must hide camera cut inside initialFlash hold [${flashPeakStart}, ${flashPeakEnd}]`,
+  );
+
+  const easeEndTick = showStartTick + 1 + cameraEaseSeconds * 20;
+  assert.ok(
+    easeEndTick <= returnBlinkTick,
+    `camera pullback ends at tick ${easeEndTick}, after returnBlinkTick (${returnBlinkTick})`,
+  );
+
+  const peakDarkStart = returnBlinkTick + returnBlink.fadeInTime * 20;
+  const peakDarkEnd = peakDarkStart + returnBlink.holdTime * 20;
+  const blinkEndTick = peakDarkEnd + returnBlink.fadeOutTime * 20;
+
+  assert.ok(
+    cloudDespawnTick > peakDarkStart && cloudDespawnTick < peakDarkEnd,
+    `cloudDespawnTick (${cloudDespawnTick}) must sit strictly inside peak darkness (${peakDarkStart}, ${peakDarkEnd})`,
+  );
+  assert.ok(
+    restoreTick > peakDarkStart && restoreTick < peakDarkEnd,
+    `restoreTick (${restoreTick}) must sit strictly inside peak darkness (${peakDarkStart}, ${peakDarkEnd})`,
+  );
+  assert.ok(
+    cloudDespawnTick <= restoreTick,
+    `cloud should despawn (${cloudDespawnTick}) at or before camera restore (${restoreTick})`,
+  );
+  assert.ok(
+    endTick >= blinkEndTick,
+    `endTick (${endTick}) must allow returnBlink fadeOut to finish (${blinkEndTick})`,
+  );
+  assert.ok(
+    safetyTimeoutTicks > endTick,
+    `safetyTimeoutTicks (${safetyTimeoutTicks}) must exceed endTick (${endTick})`,
+  );
+});
+
+test("hero camera framing keeps low-angle upward tilt and max 3D distance <= 52 blocks", () => {
+  const {
+    cameraUpDist,
+    cameraBackDist,
+    cameraPullBackExtra,
+    cameraLookYOffsetStart,
+    cameraLookYOffsetEnd,
+  } = CONFIG.CUTSCENE;
+
+  assert.ok(cameraUpDist >= 12 && cameraUpDist <= 16, `expected height 12-16, got ${cameraUpDist}`);
+  assert.ok(
+    cameraBackDist >= 38 && cameraBackDist <= 42,
+    `expected initial back 38-42, got ${cameraBackDist}`,
+  );
+  assert.ok(cameraPullBackExtra > 0, "camera should slowly pull back during the cutaway");
+
+  const startDist3D = Math.hypot(cameraBackDist, cameraUpDist);
+  const maxDist3D = Math.hypot(cameraBackDist + cameraPullBackExtra, cameraUpDist);
+  assert.ok(startDist3D <= 52, `start 3D distance ${startDist3D.toFixed(2)} exceeds 52`);
+  assert.ok(maxDist3D <= 52, `max 3D distance ${maxDist3D.toFixed(2)} exceeds 52`);
+
+  const startPitchDeg = (Math.atan2(cameraLookYOffsetStart - cameraUpDist, cameraBackDist) * 180) / Math.PI;
+  const endPitchDeg =
+    (Math.atan2(cameraLookYOffsetEnd - cameraUpDist, cameraBackDist + cameraPullBackExtra) * 180) /
+    Math.PI;
+  assert.ok(startPitchDeg > 0, `expected upward initial pitch, got ${startPitchDeg.toFixed(2)}deg`);
+  assert.ok(
+    endPitchDeg > startPitchDeg,
+    `expected progressive upward tilt (${startPitchDeg.toFixed(2)} -> ${endPitchDeg.toFixed(2)}deg)`,
+  );
+});
+
+test("spawnNukeEffects wires custom crep.nuke_blast audio and idempotent despawn", () => {
+  const events = [];
+  let valid = true;
+  const cloud = {
+    get isValid() {
+      return valid;
+    },
+    triggerEvent(id) {
+      events.push({ op: "triggerEvent", id });
+      valid = false;
+    },
+    remove() {
+      events.push({ op: "remove" });
+      valid = false;
+    },
+  };
+  const dimension = {
+    spawnEntity(id, loc) {
+      events.push({ op: "spawnEntity", id, loc });
+      return cloud;
+    },
+    spawnParticle(id, loc) {
+      events.push({ op: "spawnParticle", id, loc });
+    },
+    playSound(id, loc, opts) {
+      events.push({ op: "playSound", id, loc, opts });
+    },
+  };
+
+  const loc = { x: 4, y: 64, z: -8 };
+  const handle = spawnNukeEffects(dimension, loc);
+  playFuseSound(dimension, loc);
+
+  const blastSounds = events.filter((e) => e.op === "playSound" && e.id !== "random.fuse");
+  assert.equal(blastSounds.length, 1, "should play only the single custom blast sound");
+  assert.equal(blastSounds[0].id, "crep.nuke_blast");
+  assert.equal(blastSounds[0].opts.volume, 1.0);
+  assert.equal(blastSounds[0].opts.pitch, 1.0);
+  assert.equal(
+    events.some((e) => e.op === "playSound" && (e.id === "random.explode" || e.id === "ambient.weather.thunder")),
+    false,
+    "placeholder vanilla blast sounds must not overlap custom SFX",
+  );
+  assert.equal(events.filter((e) => e.op === "playSound" && e.id === "random.fuse").length, 1);
+
+  handle.despawn();
+  handle.despawn(); // strictly idempotent
+  assert.equal(events.filter((e) => e.op === "triggerEvent" && e.id === CONFIG.IDS.despawnEvent).length, 1);
 });
 
 test("resetPlayerSafety and cleanupDisconnectedPlayer release active cutscenes idempotently", () => {
@@ -289,9 +466,14 @@ test("playLocalReaction fires flash and shake without camera pull or input lock"
 });
 
 test("pickClearSightline selects unobstructed line or backs off 2 blocks along longest blocked ray", () => {
-  const clear = pickClearSightline(createClearDimension(), { x: 0, y: 64, z: 0 }, 36, 26);
+  const clear = pickClearSightline(createClearDimension(), { x: 0, y: 64, z: 0 });
   assert.equal(clear.unobstructed, true);
   assert.deepEqual(clear.direction, { x: 0, z: 1 });
+  assert.deepEqual(clear.location, {
+    x: 0,
+    y: 64 + CONFIG.CUTSCENE.cameraUpDist,
+    z: CONFIG.CUTSCENE.cameraBackDist,
+  });
 
   const blockedDim = {
     getBlockFromRay(origin, rayDir) {
@@ -306,7 +488,7 @@ test("pickClearSightline selects unobstructed line or backs off 2 blocks along l
       };
     },
   };
-  const best = pickClearSightline(blockedDim, { x: 0, y: 64, z: 0 }, 36, 26);
+  const best = pickClearSightline(blockedDim, { x: 0, y: 64, z: 0 });
   assert.equal(best.unobstructed, false);
   assert.deepEqual(best.direction, { x: 1, z: 0 });
   assert.ok(Math.abs(best.clearDistance - 18) < 1e-6);

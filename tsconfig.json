@@ -10,5 +10,8 @@
     "skipLibCheck": true,
     "lib": ["ES2022"]
   },
-  "include": ["behavior_packs/crep_bp/scripts/**/*.js"]
+  "include": [
+    "scripts-dev/bedrock-console.d.ts",
+    "behavior_packs/crep_bp/scripts/**/*.js"
+  ]
 }

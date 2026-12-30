@@ -1,0 +1,19 @@
+{
+  "format_version": "1.14.0",
+  "sound_definitions": {
+    "crep.nuke_blast": {
+      "category": "block",
+      "min_distance": 48,
+      "max_distance": 160,
+      "sounds": [
+        {
+          "name": "sounds/crep/nuke_blast",
+          "volume": 1.0,
+          "stream": false,
+          "load_on_low_memory": false,
+          "is3D": true
+        }
+      ]
+    }
+  }
+}

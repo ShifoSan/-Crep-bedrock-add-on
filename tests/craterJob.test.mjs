@@ -324,3 +324,40 @@ test("enqueueCrater schedules sequential strip-wise fillBlocks jobs with ignoreC
     // Drain second job cleanly so module-level queue is idle.
   }
 });
+
+test("crater pacing yields across ~1.5-2.0s (30-40 ticks) and completes before returnBlinkTick", () => {
+  for (const center of [
+    { x: 0, y: 64, z: 0 },
+    { x: 10, y: 70, z: -20 },
+  ]) {
+    system.jobs.length = 0;
+    const mockDimension = {
+      heightRange: { min: -64, max: 320 },
+      fillBlocks() {
+        return {};
+      },
+    };
+
+    enqueueCrater(mockDimension, center);
+    assert.equal(system.jobs.length, 1);
+
+    const job = system.jobs[0];
+    let yields = 0;
+    while (!job.next().done) {
+      yields += 1;
+    }
+
+    assert.ok(
+      yields >= 30 && yields <= 40,
+      `expected 30-40 tick crater pacing (~1.5-2.0s), got ${yields} yields at ${JSON.stringify(center)}`,
+    );
+    assert.ok(
+      Math.abs(yields - CONFIG.CRATER.sliceTicksTarget) <= 3,
+      `yield count (${yields}) drifted from sliceTicksTarget (${CONFIG.CRATER.sliceTicksTarget})`,
+    );
+    assert.ok(
+      yields < CONFIG.CUTSCENE.returnBlinkTick,
+      `crater pacing (${yields}t) should finish before returnBlinkTick (${CONFIG.CUTSCENE.returnBlinkTick}t)`,
+    );
+  }
+});
